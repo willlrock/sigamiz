@@ -199,7 +199,8 @@ def get_listings(request: Request):
         rows = cursor.execute('SELECT listings.*, users.photo_url AS author_photo_url, users.first_name AS author_first_name FROM listings LEFT JOIN users ON users.telegram_user_id=listings.telegram_user_id WHERE ' + clause + ' ORDER BY listings.created_at DESC, listings.id DESC', params).fetchall()
         ids = [r['id'] for r in rows]
         favorites, viewed = get_user_listing_state(cursor,current_user_id(request),ids)
-        return [listing_to_dict(row,get_listing_photos(cursor,ids),favorites,viewed) for row in rows]
+        photos = get_listing_photos(cursor,ids)
+        return [listing_to_dict(row,photos,favorites,viewed) for row in rows]
     finally:
         conn.close()
 
@@ -263,7 +264,12 @@ def validate_telegram_login(payload):
 @app.post("/api/auth/telegram")
 def auth_telegram(payload: dict, response: Response):
     data = validate_telegram_login(payload)
-    telegram_user_id = int(data["id"])
+    try:
+        telegram_user_id = int(data.get("id"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Telegram id is invalid")
+    if telegram_user_id <= 0:
+        raise HTTPException(status_code=400, detail="Telegram id is invalid")
     conn = get_db()
     try:
         cursor = conn.cursor()
@@ -394,6 +400,8 @@ def geocode_address(address: str):
     query = (address or "").strip()
     if not query:
         raise HTTPException(status_code=400, detail="address is required")
+    if len(query) > 200:
+        raise HTTPException(status_code=400, detail="Manzil juda uzun")
     if not YANDEX_GEOCODER_KEY:
         raise HTTPException(status_code=503, detail="Yandex geocoder is not configured")
 
@@ -546,7 +554,11 @@ def get_recommended(request: Request):
     try:
         cursor = conn.cursor()
         prefs = cursor.execute('SELECT * FROM search_preferences WHERE telegram_user_id=?',(user_id,)).fetchone()
-        clause, params = search_clause(dict(prefs) if prefs else {})
+        try:
+            clause, params = search_clause(dict(prefs) if prefs else {})
+        except ListingServiceError:
+            # Stale saved filters (e.g. a renamed catalog value) fall back to all active offers.
+            clause, params = search_clause({})
         rows = cursor.execute('SELECT listings.*, users.photo_url AS author_photo_url, users.first_name AS author_first_name FROM listings LEFT JOIN users ON users.telegram_user_id=listings.telegram_user_id WHERE ' + clause + ' ORDER BY listings.created_at DESC, listings.id DESC LIMIT 30',params).fetchall()
         ids = [r['id'] for r in rows]
         favorites, viewed = get_user_listing_state(cursor,user_id,ids)
