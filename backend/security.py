@@ -64,6 +64,12 @@ def approve_challenge(cursor, token, code, user_id):
     return cursor.rowcount == 1
 
 
+def challenge_open(cursor, token):
+    """True while a challenge can still be approved (not expired, used, approved or exhausted)."""
+    row = cursor.execute("SELECT 1 FROM web_login_tokens WHERE token = ? AND telegram_user_id IS NULL AND used_at IS NULL AND attempts < 5 AND expires_at > datetime('now')", (token,)).fetchone()
+    return row is not None
+
+
 def upsert_user(cursor, telegram_user_id, username=None, first_name=None, last_name=None, photo_url=None, bot_started=False):
     cursor.execute("""INSERT INTO users (telegram_user_id, telegram_username, first_name, last_name, photo_url, bot_started_at, last_seen_at)
         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(telegram_user_id) DO UPDATE SET

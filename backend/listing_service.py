@@ -123,6 +123,14 @@ def find_similar_photo(cursor, photo_hash, listing_id, max_distance=4):
     return None
 
 
+def normalize_phone(value):
+    """Shared phone rule for the site and the bot: digits with an optional leading +, 9-15 digits."""
+    phone = re.sub(r'[^0-9+]', '', str(value or ''))[:40]
+    if not re.fullmatch(r'\+?[0-9]{9,15}', phone):
+        raise ListingServiceError("Telefon raqamini tekshiring. Masalan: +998901234567")
+    return phone
+
+
 def validate_offer_payload(payload):
     for key in ('district', 'university', 'housing_type', 'description', 'phone_number', 'author_gender', 'preferred_gender'):
         value = payload.get(key)
@@ -140,9 +148,7 @@ def validate_offer_payload(payload):
     if district not in DISTRICTS or university not in UNIVERSITIES or housing_type not in HOUSING_TYPES:
         raise ListingServiceError("Tuman, universitet yoki uy turi noto'g'ri")
     if phone_number:
-        phone_number = re.sub(r'[^0-9+]', '', phone_number)
-        if not re.fullmatch(r'\+?[0-9]{9,15}', phone_number):
-            raise ListingServiceError("Telefon raqamini tekshiring")
+        phone_number = normalize_phone(phone_number)
     if author_gender not in {"male", "female"}:
         raise ListingServiceError("author_gender must be male or female")
     if preferred_gender not in {"male", "female", "any"}:

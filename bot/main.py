@@ -1,5 +1,3 @@
-import json
-import math
 import os
 import sys
 import traceback
@@ -22,9 +20,9 @@ UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 from backend.db import get_db
-from backend.listing_service import ListingServiceError, create_offer_listing
+from backend.listing_service import ListingServiceError, create_offer_listing, normalize_phone
 from backend.migrations import init_db
-from backend.security import upsert_user, approve_challenge
+from backend.security import upsert_user, approve_challenge, challenge_open
 from backend.search import search_clause, bot_filters, save_preferences as store_preferences
 from backend.lifecycle import manage_listing, review_listing as moderate_listing, expire_listings, effective_status
 from backend.notifications import start_worker
@@ -176,11 +174,10 @@ def detect_district(lat, lng):
 
 def is_banned(user_id):
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT 1 FROM banned_users WHERE telegram_user_id = ?", (user_id,))
-    res = cursor.fetchone()
-    conn.close()
-    return res is not None
+    try:
+        return conn.execute("SELECT 1 FROM banned_users WHERE telegram_user_id = ?", (user_id,)).fetchone() is not None
+    finally:
+        conn.close()
 
 
 def mark_bot_started(user):
@@ -199,10 +196,11 @@ def mark_bot_started(user):
 
 
 
-def save_search_preferences(user_id,data):
+def save_search_preferences(user_id,filters):
+    """Store already-normalized bot filters (see backend.search.bot_filters)."""
     conn=get_db()
     try:
-        store_preferences(conn.cursor(),user_id,bot_filters(data))
+        store_preferences(conn.cursor(),user_id,filters)
         conn.commit()
     finally:
         conn.close()
@@ -274,8 +272,10 @@ def send_welcome(message):
     payload=parts[1].strip() if len(parts)>1 else ''
     if payload.startswith('web_'):
         with draft_data(message.from_user.id,message.chat.id) as data:
+            if data.get('flow_step')!='web_login':
+                # A repeated login link must not overwrite the step of the user's real draft.
+                data['web_login_previous_step']=data.get('flow_step')
             data['web_login_token']=payload[4:]
-            data['web_login_previous_step']=data.get('flow_step')
             data['flow_step']='web_login'
         bot.reply_to(message,f"{SITE_URL} saytiga kirishni tasdiqlash uchun SAYTDA ko'rsatilgan 6 raqamli kodni yuboring. Faqat o'zingiz kirishni boshlagan bo'lsangiz tasdiqlang. Boshqa odam yuborgan havolani tasdiqlamang. /cancel — bekor qilish.")
         return
@@ -283,8 +283,25 @@ def send_welcome(message):
 
 
 
+def finish_web_login(user_id, chat_id):
+    """Leave the web-login step and return to the draft the user had before the login link."""
+    with draft_data(user_id, chat_id) as data:
+        data.pop('web_login_token', None)
+        previous = data.pop('web_login_previous_step', None)
+        if previous:
+            data['flow_step'] = previous
+        else:
+            data.pop('flow_step', None)
+
+
 @bot.message_handler(commands=["cancel"])
 def cancel_command(message):
+    with draft_data(message.from_user.id, message.chat.id) as data:
+        login_pending = bool(data.get('web_login_token'))
+    if login_pending:
+        finish_web_login(message.from_user.id, message.chat.id)
+        bot.send_message(message.chat.id, "Saytga kirish bekor qilindi.", reply_markup=main_menu_markup())
+        return
     cancel_flow(message.from_user.id, message.chat.id)
 
 
@@ -395,7 +412,7 @@ def handle_location(message):
     if current_flow_step(message.from_user.id, message.chat.id) != AddListingStates.location:
         bot.reply_to(
             message,
-            "E'lon joylashtirish uchun avval /add buyrug'ini yuboring va \"Opublikovat\" tugmasini bosing.",
+            "E'lon joylashtirish uchun avval /add buyrug'ini yuboring va \"📢 E'lon joylashtirish\" tugmasini bosing.",
         )
         return
 
@@ -599,14 +616,16 @@ def handle_phone_contact(message):
         return
 
     phone = contact.phone_number or ""
-    if len(phone) < 5:
-        bot.reply_to(message, "Telefon raqam juda qisqa. Masalan: +998901234567")
-        return
-    if not phone.startswith("+"):
+    if phone and not phone.startswith("+"):
         phone = f"+{phone}"
+    try:
+        phone = normalize_phone(phone)
+    except ListingServiceError as exc:
+        bot.reply_to(message, exc.message)
+        return
 
     with draft_data(message.from_user.id, message.chat.id) as data:
-        data["phone"] = phone[:40]
+        data["phone"] = phone
         data["photos"] = []
         data["flow_step"] = AddListingStates.photos
     bot.send_message(
@@ -618,12 +637,13 @@ def handle_phone_contact(message):
 
 @bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.phone, content_types=["text"])
 def handle_phone(message):
-    text = (message.text or "").strip()
-    if len(text) < 5:
-        bot.reply_to(message, "Telefon raqam juda qisqa. Masalan: +998901234567")
+    try:
+        phone = normalize_phone(message.text)
+    except ListingServiceError as exc:
+        bot.reply_to(message, exc.message)
         return
     with draft_data(message.from_user.id, message.chat.id) as data:
-        data["phone"] = text[:40]
+        data["phone"] = phone
         data["photos"] = []
         data["flow_step"] = AddListingStates.photos
     bot.send_message(
@@ -902,22 +922,24 @@ def handle_search_district(call):
 
 def run_search_and_reply(user_id, chat_id):
     with draft_data(user_id, chat_id) as data:
-        seeker_gender = data.get("s_gender")
-        desired_gender = data.get("s_preferred_gender")
-        price_min = data.get("s_price_min")
-        price_max = data.get("s_price_max")
-        amenities = data.get("s_amenities", [])
-        district = data.get("s_district")
+        filters = bot_filters(data)
 
-    filters=bot_filters(data)
-    query,params=search_clause(filters,prefix='')
-    query='SELECT * FROM listings WHERE '+query+' ORDER BY created_at DESC,id DESC LIMIT 30'
-    save_search_preferences(user_id,data)
-
-    conn = get_db()
-    cursor = conn.cursor()
-    results = cursor.execute(query, params).fetchall()
-    conn.close()
+    try:
+        query, params = search_clause(filters, prefix='')
+        save_search_preferences(user_id, filters)
+        conn = get_db()
+        try:
+            results = conn.execute('SELECT * FROM listings WHERE ' + query + ' ORDER BY created_at DESC,id DESC LIMIT 30', params).fetchall()
+        finally:
+            conn.close()
+    except ListingServiceError as exc:
+        clear_draft(user_id, chat_id)
+        bot.send_message(chat_id, f"Qidiruv shartlari noto'g'ri: {exc.message}. /add orqali qayta boshlang.", reply_markup=main_menu_markup())
+        return
+    except Exception:
+        print(f"ERROR in run_search_and_reply: {traceback.format_exc()}")
+        bot.send_message(chat_id, "Qidiruvda xatolik yuz berdi. Iltimos, qayta urinib ko'ring.", reply_markup=main_menu_markup())
+        return
 
     if not results:
         markup = types.InlineKeyboardMarkup()
@@ -933,7 +955,7 @@ def run_search_and_reply(user_id, chat_id):
     if len(results) > MAX_INLINE_RESULTS:
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("🗺 Xaritada ko'rish", url=f"{SITE_URL}/xarita?listing_type=offer"))
-        bot.send_message(chat_id, f"{len(results)} ta e'lon topildi. Xaritada ko'rish qulayroq:", reply_markup=markup)
+        bot.send_message(chat_id, f"{len(results)} ta e'lon topildi. Xaritada ko'rish qulayroq. Qidiruv saqlandi: yangi mos e'lon uchun xabar yuboramiz.", reply_markup=markup)
         clear_draft(user_id, chat_id)
         return
 
@@ -952,6 +974,7 @@ def run_search_and_reply(user_id, chat_id):
         username = (row["telegram_username"] or "").lstrip("@")
         if username:
             markup.add(types.InlineKeyboardButton("💬 Telegram orqali yozish", url=f"https://t.me/{username}"))
+        markup.add(types.InlineKeyboardButton("🗺 Saytda ochish", url=f"{SITE_URL}/xarita?listing={row['id']}"))
         bot.send_message(chat_id, text, reply_markup=markup)
 
     clear_draft(user_id, chat_id)
@@ -961,17 +984,19 @@ def run_search_and_reply(user_id, chat_id):
 def my_listings(message):
     try:
         conn = get_db()
-        cursor = conn.cursor()
-        expire_listings(cursor);conn.commit()
-        cursor.execute(
-            "SELECT * FROM listings WHERE telegram_user_id = ? AND status != 'removed'",
-            (message.from_user.id,),
-        )
-        listings = cursor.fetchall()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            expire_listings(cursor)
+            conn.commit()
+            listings = cursor.execute(
+                "SELECT * FROM listings WHERE telegram_user_id = ? AND status != 'removed' ORDER BY created_at DESC, id DESC",
+                (message.from_user.id,),
+            ).fetchall()
+        finally:
+            conn.close()
 
         if not listings:
-            bot.reply_to(message, "Sizda faol e'lon yo'q.")
+            bot.reply_to(message, "Sizda e'lon yo'q. Yangi e'lon uchun /add yuboring.")
             return
 
         for listing in listings:
@@ -994,7 +1019,8 @@ def my_listings(message):
 @bot.callback_query_handler(func=lambda call:call.data.startswith(('del_','ext_')))
 def handle_manage_listing(call):
     action,listing_id=call.data.split('_',1)
-    if not listing_id.isdigit():return
+    if not listing_id.isdigit():
+        bot.answer_callback_query(call.id,"Noto'g'ri tanlov");return
     conn=get_db()
     try:
         status=manage_listing(conn.cursor(),int(listing_id),call.from_user.id,'remove' if action=='del' else 'extend')
@@ -1034,19 +1060,21 @@ def route_text_by_flow_step(message):
     if token and not text.startswith('/'):
         conn=get_db()
         try:
-            ok=len(text)==6 and text.isdigit() and approve_challenge(conn.cursor(),token,text,message.from_user.id)
+            cursor=conn.cursor()
+            ok=len(text)==6 and text.isdigit() and approve_challenge(cursor,token,text,message.from_user.id)
+            still_open=not ok and challenge_open(cursor,token)
             conn.commit()
         finally:
             conn.close()
         if ok:
-            with draft_data(message.from_user.id,message.chat.id) as data:
-                data.pop('web_login_token',None)
-                previous=data.pop('web_login_previous_step',None)
-                if previous:data['flow_step']=previous
-                else:data.pop('flow_step',None)
+            finish_web_login(message.from_user.id,message.chat.id)
             bot.reply_to(message,'Kirish tasdiqlandi. Saytga qayting.')
+        elif still_open:
+            bot.reply_to(message,'Kod noto‘g‘ri. Saytda ko‘rsatilgan 6 raqamli kodni yuboring. /cancel — bekor qilish.')
         else:
-            bot.reply_to(message,'Kod noto‘g‘ri yoki eskirgan. 5 urinishdan keyin kirishni qayta boshlang.')
+            # Expired, used or exhausted challenge: release the user instead of trapping every message.
+            finish_web_login(message.from_user.id,message.chat.id)
+            bot.reply_to(message,'Kirish kodi eskirgan yoki urinishlar tugadi. Saytda kirishni qayta boshlang.')
         return
     if text.startswith("/") and text.lower() not in {"/skip", "/done"}:
         return
