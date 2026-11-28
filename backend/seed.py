@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+import os
+from datetime import datetime, timedelta, timezone
 
 try:
     from db import get_db
@@ -35,10 +36,22 @@ TEST_LISTINGS = [
 ]
 
 
+try:
+    from catalogs import UNIVERSITIES
+    import db as db_module
+except ModuleNotFoundError:
+    from backend.catalogs import UNIVERSITIES
+    from backend import db as db_module
+
+
 def seed():
+    # Demo data must never reach a shared/production database by accident.
+    if db_module.is_postgres() and os.getenv("SIGAMIZ_ALLOW_SEED") != "true":
+        raise SystemExit("Refusing to seed a Postgres database. Set SIGAMIZ_ALLOW_SEED=true for a disposable database.")
     conn = get_db()
     cursor = conn.cursor()
-    expires_at = datetime.now() + timedelta(days=14)
+    # Same rules as real listings: 7-day lifetime (UTC, like datetime('now')) and blurred public coordinates.
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=7)).replace(tzinfo=None).isoformat(sep=" ", timespec="seconds")
 
     cursor.execute("DELETE FROM listings WHERE telegram_username LIKE 'test_listing_%'")
 
@@ -60,6 +73,7 @@ def seed():
             near_metro,
             description,
         ) = item
+        lat, lng = round(lat / .002) * .002, round(lng / .003) * .003
         cursor.execute(
             """
             INSERT INTO listings (
@@ -67,14 +81,14 @@ def seed():
                 description, phone_number, room_count, author_gender, preferred_gender,
                 lat, lng, price_per_person, people_needed,
                 has_wifi, has_ac, has_washing_machine, no_landlord_in_yard, near_metro,
-                status, expires_at
+                status, expires_at, location_blurred
             )
-            VALUES (?, ?, 'offer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+            VALUES (?, ?, 'offer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 1)
             """,
             (
                 9_100_000 + index,
                 username,
-                university,
+                university if university in UNIVERSITIES else "Other",
                 district,
                 housing_type,
                 description,

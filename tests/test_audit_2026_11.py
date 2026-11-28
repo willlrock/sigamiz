@@ -13,6 +13,11 @@ from backend.listing_service import ListingServiceError, normalize_phone
 from backend.notifications import enqueue_publication
 
 
+def fixtures_catalog():
+    from backend.catalogs import UNIVERSITIES
+    return UNIVERSITIES
+
+
 class AuditRegressionTests(unittest.TestCase):
     setUp = fixtures.SharedRulesTests.setUp
     tearDown = fixtures.SharedRulesTests.tearDown
@@ -62,6 +67,21 @@ class AuditRegressionTests(unittest.TestCase):
         with TestClient(main.app) as client, patch.object(main.requests, 'get') as external:
             self.assertEqual(client.get('/api/geocode', params={'address': 'x' * 201}).status_code, 400)
         external.assert_not_called()
+
+    def test_seed_follows_shared_rules_and_refuses_postgres(self):
+        from backend import seed
+        from backend.search import search_clause
+        with patch('builtins.print'):
+            seed.seed()
+        rows = self.execute('SELECT * FROM listings')
+        self.assertEqual(len(rows), len(seed.TEST_LISTINGS))
+        self.assertTrue(all(row['university'] in fixtures_catalog() for row in rows))
+        self.assertTrue(all(row['location_blurred'] == 1 for row in rows))
+        clause, params = search_clause({})
+        self.assertEqual(len(self.execute('SELECT id FROM listings WHERE ' + clause, params)), len(rows))
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM listings WHERE datetime(expires_at) > datetime('now', '+8 days')")[0][0], 0)
+        with patch.object(db, 'DATABASE_URL', 'postgresql://disposable'), self.assertRaises(SystemExit):
+            seed.seed()
 
     def test_phone_rule_is_shared(self):
         self.assertEqual(normalize_phone('+998 (90) 123-45-67'), '+998901234567')
