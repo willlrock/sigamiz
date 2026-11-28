@@ -1,17 +1,12 @@
-import io
 import json
 import math
 import os
-import random
 import sys
-import threading
 import traceback
-from contextlib import contextmanager
 
 import requests
 import telebot
 from dotenv import load_dotenv
-from PIL import Image
 from telebot import types
 from telebot.custom_filters import IsDigitFilter
 
@@ -24,13 +19,21 @@ SITE_URL = os.getenv("SITE_URL", "https://klapa.net").rstrip("/")
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "backend", "database.db")
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
-SESSION_PATH = os.path.join(BASE_DIR, "bot_sessions.json")
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 from backend.db import get_db
 from backend.listing_service import ListingServiceError, create_offer_listing
+from backend.migrations import init_db
+from backend.security import upsert_user, approve_challenge
+from backend.search import search_clause, bot_filters, save_preferences as store_preferences
+from backend.lifecycle import manage_listing, review_listing as moderate_listing, expire_listings, effective_status
+from backend.notifications import start_worker
+from backend.storage import UPLOAD_DIR as SHARED_UPLOAD_DIR, delete_photo, validate_storage
+from backend.drafts import draft_data, clear_draft
+from backend.catalogs import DISTRICTS, DISTRICT_CENTERS, DISTRICT_ALIASES, UNIVERSITIES, HOUSING_TYPES, AMENITIES, STATUS_LABELS
+UPLOAD_DIR = SHARED_UPLOAD_DIR
 
-bot = telebot.TeleBot(TOKEN, use_class_middlewares=True)
+bot = telebot.TeleBot(TOKEN or "0:disabled", use_class_middlewares=True)
 
 bot.add_custom_filter(IsDigitFilter())
 
@@ -64,106 +67,22 @@ class SearchStates:
     district = "search_district"
 
 
-DISTRICTS = [
-    "Mirzo-Ulug'bek", "Yunusobod", "Mirobod", "Chilonzor", "Yakkasaroy",
-    "Shayxontohur", "Uchtepa", "Sergeli", "Yashnobod", "Bektemir", "Olmazor"
-]
 
-DISTRICT_CENTERS = {
-    "Mirzo-Ulug'bek": (41.3250, 69.3340),
-    "Yunusobod": (41.3650, 69.2850),
-    "Mirobod": (41.2960, 69.2900),
-    "Chilonzor": (41.2850, 69.2030),
-    "Yakkasaroy": (41.2850, 69.2550),
-    "Shayxontohur": (41.3260, 69.2420),
-    "Uchtepa": (41.3030, 69.1660),
-    "Sergeli": (41.2260, 69.2200),
-    "Yashnobod": (41.2960, 69.3700),
-    "Bektemir": (41.2070, 69.3340),
-    "Olmazor": (41.3450, 69.2050),
-}
 
-DISTRICT_ALIASES = {
-    "mirzo ulugbek": "Mirzo-Ulug'bek",
-    "mirzo-ulugbek": "Mirzo-Ulug'bek",
-    "mirzo ulug'bek": "Mirzo-Ulug'bek",
-    "yunusobod": "Yunusobod",
-    "yunusabad": "Yunusobod",
-    "mirobod": "Mirobod",
-    "mirabad": "Mirobod",
-    "chilonzor": "Chilonzor",
-    "chilanzar": "Chilonzor",
-    "yakkasaroy": "Yakkasaroy",
-    "yakkasaray": "Yakkasaroy",
-    "shayxontohur": "Shayxontohur",
-    "shayhantaur": "Shayxontohur",
-    "uchtepa": "Uchtepa",
-    "sergeli": "Sergeli",
-    "yashnobod": "Yashnobod",
-    "yashnabad": "Yashnobod",
-    "bektemir": "Bektemir",
-    "olmazor": "Olmazor",
-    "almazar": "Olmazor",
-}
 
-UNIVERSITIES = ["TATU", "WIUT", "INHA", "O'zMU", "TMI", "TDIU", "TSUULL", "TTA", "Other"]
-HOUSING_TYPES = ["Kvartira", "Xonadonli uy", "Yotoqxona", "Boshqa"]
-AMENITIES = [
-    ("wifi", "Wi-Fi", "has_wifi"),
-    ("ac", "Konditsioner", "has_ac"),
-    ("washer", "Kir yuvish mashinasi", "has_washing_machine"),
-    ("no_landlord", "Xo'jayin hovlida turmaydi", "no_landlord_in_yard"),
-    ("metro", "Metro yaqin", "near_metro"),
-]
 AMENITY_LABELS = {key: label for key, label, _ in AMENITIES}
 AMENITY_COLUMNS = {key: column for key, _, column in AMENITIES}
 MAX_INLINE_RESULTS = 8
-session_lock = threading.Lock()
 
 
-def session_key(user_id, chat_id):
-    return f"{chat_id}:{user_id}"
 
 
-def load_sessions_unlocked():
-    if not os.path.exists(SESSION_PATH):
-        return {}
-    try:
-        with open(SESSION_PATH, "r", encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, json.JSONDecodeError):
-        return {}
 
 
-def save_sessions_unlocked(sessions):
-    tmp_path = f"{SESSION_PATH}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as file:
-        json.dump(sessions, file, ensure_ascii=False)
-    os.replace(tmp_path, SESSION_PATH)
 
 
-@contextmanager
-def draft_data(user_id, chat_id):
-    key = session_key(user_id, chat_id)
-    with session_lock:
-        sessions = load_sessions_unlocked()
-        data = dict(sessions.get(key, {}))
-    try:
-        yield data
-    finally:
-        with session_lock:
-            sessions = load_sessions_unlocked()
-            sessions[key] = data
-            save_sessions_unlocked(sessions)
 
 
-def clear_draft(user_id, chat_id):
-    key = session_key(user_id, chat_id)
-    with session_lock:
-        sessions = load_sessions_unlocked()
-        if key in sessions:
-            sessions.pop(key, None)
-            save_sessions_unlocked(sessions)
 
 
 def main_menu_markup():
@@ -205,10 +124,6 @@ def parse_optional_price(text):
     return value, None
 
 
-def blur_location(lat, lng):
-    radius = random.uniform(0.00135, 0.0018)
-    angle = random.uniform(0, 2 * math.pi)
-    return lat + radius * math.cos(angle), lng + radius * math.sin(angle)
 
 
 def normalize_district_name(value):
@@ -269,187 +184,33 @@ def is_banned(user_id):
 
 
 def mark_bot_started(user):
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            telegram_user_id INTEGER PRIMARY KEY,
-            telegram_username TEXT,
-            first_name TEXT,
-            last_name TEXT,
-            photo_url TEXT,
-            bot_started_at DATETIME,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            last_seen_at DATETIME
-        )
-    """)
-    cursor.execute(
-        """
-        INSERT INTO users (
-            telegram_user_id, telegram_username, first_name, last_name,
-            bot_started_at, created_at, last_seen_at
-        )
-        VALUES (?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'))
-        ON CONFLICT(telegram_user_id) DO UPDATE SET
-            telegram_username = excluded.telegram_username,
-            first_name = excluded.first_name,
-            last_name = excluded.last_name,
-            bot_started_at = COALESCE(users.bot_started_at, excluded.bot_started_at),
-            last_seen_at = excluded.last_seen_at
-        """,
-        (user.id, user.username, user.first_name, user.last_name),
-    )
-    conn.commit()
-    conn.close()
-
-
-def ensure_web_login_tokens_table(cursor):
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS web_login_tokens (
-            token TEXT PRIMARY KEY,
-            telegram_user_id INTEGER,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            expires_at DATETIME NOT NULL,
-            used_at DATETIME
-        )
-    """)
-
-
-def confirm_web_login_token(token, user):
-    if not token:
-        return False
-    conn = get_db()
-    cursor = conn.cursor()
-    ensure_web_login_tokens_table(cursor)
-    cursor.execute(
-        """
-        UPDATE web_login_tokens
-        SET telegram_user_id = ?
-        WHERE token = ? AND expires_at > datetime('now') AND used_at IS NULL
-        """,
-        (user.id, token),
-    )
-    ok = cursor.rowcount > 0
-    conn.commit()
-    conn.close()
-    return ok
-
-
-def ensure_search_preferences_table(cursor):
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS search_preferences (
-            telegram_user_id INTEGER PRIMARY KEY,
-            price_min INTEGER,
-            price_max INTEGER,
-            districts TEXT,
-            housing_type TEXT,
-            room_count INTEGER,
-            university TEXT,
-            has_wifi BOOLEAN DEFAULT 0,
-            has_ac BOOLEAN DEFAULT 0,
-            has_washing_machine BOOLEAN DEFAULT 0,
-            no_landlord_in_yard BOOLEAN DEFAULT 0,
-            near_metro BOOLEAN DEFAULT 0,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-
-def save_search_preferences(user_id, data):
-    district = data.get("s_district")
-    amenities = set(data.get("s_amenities", []))
-    conn = get_db()
-    cursor = conn.cursor()
-    ensure_search_preferences_table(cursor)
-    cursor.execute(
-        """
-        INSERT INTO search_preferences (
-            telegram_user_id, price_min, price_max, districts,
-            has_wifi, has_ac, has_washing_machine, no_landlord_in_yard,
-            near_metro, updated_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        ON CONFLICT(telegram_user_id) DO UPDATE SET
-            price_min = excluded.price_min,
-            price_max = excluded.price_max,
-            districts = excluded.districts,
-            has_wifi = excluded.has_wifi,
-            has_ac = excluded.has_ac,
-            has_washing_machine = excluded.has_washing_machine,
-            no_landlord_in_yard = excluded.no_landlord_in_yard,
-            near_metro = excluded.near_metro,
-            updated_at = excluded.updated_at
-        """,
-        (
-            user_id,
-            data.get("s_price_min"),
-            data.get("s_price_max"),
-            json.dumps([district] if district else [], ensure_ascii=False),
-            1 if "wifi" in amenities else 0,
-            1 if "ac" in amenities else 0,
-            1 if "washer" in amenities else 0,
-            1 if "no_landlord" in amenities else 0,
-            1 if "metro" in amenities else 0,
-        ),
-    )
-    conn.commit()
-    conn.close()
-
-
-def listing_matches_preferences(listing, prefs):
-    if prefs["price_min"] is not None and listing["price_per_person"] < prefs["price_min"]:
-        return False
-    if prefs["price_max"] is not None and listing["price_per_person"] > prefs["price_max"]:
-        return False
+    conn=get_db()
     try:
-        districts = json.loads(prefs["districts"] or "[]")
-    except json.JSONDecodeError:
-        districts = []
-    if districts and listing["district"] not in districts:
-        return False
-    if prefs["housing_type"] and listing["housing_type"] != prefs["housing_type"]:
-        return False
-    if prefs["room_count"] is not None and listing["room_count"] != prefs["room_count"]:
-        return False
-    if prefs["university"] and listing["university"] != prefs["university"]:
-        return False
-    for column in (
-        "has_wifi",
-        "has_ac",
-        "has_washing_machine",
-        "no_landlord_in_yard",
-        "near_metro",
-    ):
-        if prefs[column] and not listing[column]:
-            return False
-    return True
+        upsert_user(conn.cursor(),user.id,user.username,user.first_name,user.last_name,bot_started=True)
+        conn.commit()
+    finally:
+        conn.close()
 
 
-def notify_matching_search_preferences(cursor, listing_id):
-    listing = cursor.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
-    if not listing or listing["status"] != "active":
-        return
-    ensure_search_preferences_table(cursor)
-    rows = cursor.execute(
-        "SELECT * FROM search_preferences WHERE telegram_user_id != ?",
-        (listing["telegram_user_id"],),
-    ).fetchall()
-    for prefs in rows:
-        if not listing_matches_preferences(listing, prefs):
-            continue
-        text = (
-            "Siz qidirgan shartlarga mos yangi kvartira chiqdi.\n\n"
-            f"Narx: {format_price(listing['price_per_person'])} so'm/kishi\n"
-            f"Tuman: {listing['district'] or '-'}\n"
-            f"Universitet: {listing['university'] or '-'}\n"
-            f"Uy turi: {listing['housing_type'] or '-'}"
-        )
-        markup = types.InlineKeyboardMarkup()
-        markup.add(types.InlineKeyboardButton("Xaritada ko'rish", url=f"{SITE_URL}/xarita?listing_type=offer&view=list"))
-        try:
-            bot.send_message(prefs["telegram_user_id"], text, reply_markup=markup)
-        except Exception as exc:
-            print(f"Failed to notify {prefs['telegram_user_id']}: {exc}")
+
+
+
+
+
+
+
+def save_search_preferences(user_id,data):
+    conn=get_db()
+    try:
+        store_preferences(conn.cursor(),user_id,bot_filters(data))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+
+
+
 
 
 def is_admin_chat(message):
@@ -459,26 +220,15 @@ def is_admin_chat(message):
     return str(message.chat.id) in allowed_ids
 
 
-def send_admin_notification(text):
-    if not ADMIN_CHAT_ID:
-        return
-    for chat_id in [item.strip() for item in ADMIN_CHAT_ID.split(",") if item.strip()]:
-        try:
-            bot.send_message(chat_id, text)
-        except Exception as exc:
-            print(f"Failed to send admin notification to {chat_id}: {exc}")
 
 
 def has_active_listing(user_id):
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT 1 FROM listings WHERE telegram_user_id = ? AND status IN ('active', 'hidden_pending_review')",
-        (user_id,),
-    )
-    res = cursor.fetchone()
-    conn.close()
-    return res is not None
+    conn=get_db()
+    try:
+        return conn.execute("SELECT 1 FROM listings WHERE telegram_user_id=? AND (status='hidden_pending_review' OR (status='active' AND datetime(expires_at)>datetime('now')))",(user_id,)).fetchone() is not None
+    finally:
+        conn.close()
+
 
 
 def get_listing_photo_column(cursor):
@@ -490,53 +240,12 @@ def get_listing_photo_column(cursor):
     return "file_path"
 
 
-def ensure_listing_photo_hashes_table(cursor):
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS listing_photo_hashes (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            listing_id INTEGER NOT NULL,
-            photo_hash TEXT NOT NULL,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (listing_id) REFERENCES listings (id)
-        )
-    """)
-    cursor.execute(
-        "CREATE INDEX IF NOT EXISTS idx_listing_photo_hashes_hash ON listing_photo_hashes (photo_hash)"
-    )
 
 
-def average_image_hash(image):
-    small = image.convert("L").resize((8, 8), Image.Resampling.LANCZOS)
-    values = list(small.getdata())
-    avg = sum(values) / len(values)
-    bits = "".join("1" if value >= avg else "0" for value in values)
-    return f"{int(bits, 2):016x}"
 
 
-def hash_distance(left, right):
-    try:
-        return (int(left, 16) ^ int(right, 16)).bit_count()
-    except (TypeError, ValueError):
-        return 64
 
 
-def find_similar_photo(cursor, photo_hash, max_distance=8):
-    ensure_listing_photo_hashes_table(cursor)
-    rows = cursor.execute(
-        """
-        SELECT listing_photo_hashes.listing_id, listing_photo_hashes.photo_hash
-        FROM listing_photo_hashes
-        JOIN listings ON listings.id = listing_photo_hashes.listing_id
-        WHERE listings.status IN ('active', 'hidden_pending_review')
-        ORDER BY listing_photo_hashes.id DESC
-        LIMIT 500
-        """
-    ).fetchall()
-    for row in rows:
-        distance = hash_distance(photo_hash, row["photo_hash"])
-        if distance <= max_distance:
-            return {"listing_id": row["listing_id"], "distance": distance}
-    return None
 
 
 def amenities_markup(prefix="amenity"):
@@ -558,25 +267,20 @@ def cancel_flow(user_id, chat_id, text="Bekor qilindi."):
     bot.send_message(chat_id, text, reply_markup=main_menu_markup())
 
 
-@bot.message_handler(commands=["start"])
+@bot.message_handler(commands=['start'])
 def send_welcome(message):
     mark_bot_started(message.from_user)
-    parts = (message.text or "").split(maxsplit=1)
-    payload = parts[1].strip() if len(parts) > 1 else ""
-    if payload.startswith("web_"):
-        if confirm_web_login_token(payload[4:], message.from_user):
-            bot.reply_to(
-                message,
-                "Telegram tasdiqlandi. Saytga qayting, sahifa bir necha soniyada sizni kiritadi.",
-            )
-            return
-        bot.reply_to(message, "Kirish havolasi eskirgan. Saytdan Telegram orqali kirishni qayta bosing.")
+    parts=(message.text or '').split(maxsplit=1)
+    payload=parts[1].strip() if len(parts)>1 else ''
+    if payload.startswith('web_'):
+        with draft_data(message.from_user.id,message.chat.id) as data:
+            data['web_login_token']=payload[4:]
+            data['web_login_previous_step']=data.get('flow_step')
+            data['flow_step']='web_login'
+        bot.reply_to(message,f"{SITE_URL} saytiga kirishni tasdiqlash uchun SAYTDA ko'rsatilgan 6 raqamli kodni yuboring. Faqat o'zingiz kirishni boshlagan bo'lsangiz tasdiqlang. Boshqa odam yuborgan havolani tasdiqlamang. /cancel — bekor qilish.")
         return
-    text = (
-        "Salom! Sigamiz botiga xush kelibsiz.\n\n"
-        "Bu yerda siz xonadosh topish uchun e'lon joylashtirishingiz yoki mavjud uylarni qidirishingiz mumkin."
-    )
-    bot.reply_to(message, text, reply_markup=main_menu_markup())
+    bot.reply_to(message,'Sigamiz: e’lon joylashtiring yoki uy qidiring.',reply_markup=main_menu_markup())
+
 
 
 @bot.message_handler(commands=["cancel"])
@@ -586,65 +290,41 @@ def cancel_command(message):
 
 @bot.message_handler(commands=["add"])
 def start_add_flow(message):
+    mark_bot_started(message.from_user)
     if is_banned(message.from_user.id):
         bot.reply_to(message, "Sizga bu botdan foydalanish taqiqlangan.")
         return
     bot.reply_to(message, "Nima qilmoqchisiz?", reply_markup=main_menu_markup())
 
 
-@bot.message_handler(commands=["review"])
+@bot.message_handler(commands=['review'])
 def review_listing(message):
     if not is_admin_chat(message):
-        bot.reply_to(message, "Bu buyruq faqat admin chat uchun.")
-        return
-
-    parts = (message.text or "").split()
-    if len(parts) != 3 or parts[2] not in {"approve", "ban"}:
-        bot.reply_to(message, "Format: /review <listing_id> approve|ban")
-        return
-
+        bot.reply_to(message,'Bu buyruq faqat admin chat uchun.');return
+    parts=(message.text or '').split()
+    if len(parts)!=3 or not parts[1].isdigit() or parts[2] not in ('approve','ban'):
+        bot.reply_to(message,'Format: /review <id> approve|ban');return
+    conn=get_db()
     try:
-        listing_id = int(parts[1])
-    except ValueError:
-        bot.reply_to(message, "Listing ID raqam bo'lishi kerak.")
-        return
-
-    action = parts[2]
-    conn = get_db()
-    cursor = conn.cursor()
-    listing = cursor.execute(
-        "SELECT id, telegram_user_id, status FROM listings WHERE id = ?",
-        (listing_id,),
-    ).fetchone()
-
-    if not listing:
-        conn.close()
-        bot.reply_to(message, f"E'lon {listing_id} topilmadi.")
-        return
-
-    if action == "approve":
-        cursor.execute("UPDATE listings SET status = 'active', report_count = 0 WHERE id = ?", (listing_id,))
-        response = f"E'lon {listing_id} yana active holatiga qaytarildi."
-    else:
-        owner_id = listing["telegram_user_id"]
-        cursor.execute("UPDATE listings SET status = 'removed' WHERE id = ?", (listing_id,))
-        banned_columns = {row[1] for row in cursor.execute("PRAGMA table_info(banned_users)").fetchall()}
-        if "reason" in banned_columns:
-            cursor.execute(
-                "INSERT OR REPLACE INTO banned_users (telegram_user_id, reason) VALUES (?, ?)",
-                (owner_id, f"Admin review ban for listing {listing_id}"),
-            )
+        status=moderate_listing(conn.cursor(),int(parts[1]),parts[2])
+        conn.commit()
+        bot.reply_to(message,f'E’lon {parts[1]}: {status}')
+    except ListingServiceError as exc:
+        conn.rollback();bot.reply_to(message,exc.message)
+    except Exception as exc:
+        conn.rollback()
+        if getattr(exc,'pgcode',None)=='23505' or 'UNIQUE constraint' in str(exc):
+            bot.reply_to(message,'Muallifda boshqa faol e’lon bor.')
         else:
-            cursor.execute("INSERT OR IGNORE INTO banned_users (telegram_user_id) VALUES (?)", (owner_id,))
-        response = f"E'lon {listing_id} removed qilindi, muallif {owner_id} ban qilindi."
+            traceback.print_exc();bot.reply_to(message,'Saqlab bo‘lmadi. Qayta urinib ko‘ring.')
+    finally:
+        conn.close()
 
-    conn.commit()
-    conn.close()
-    bot.reply_to(message, response)
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "type_offer")
 def handle_type_offer(call):
+    mark_bot_started(call.from_user)
     bot.answer_callback_query(call.id)
     if is_banned(call.from_user.id):
         bot.send_message(call.message.chat.id, "Sizga bu botdan foydalanish taqiqlangan.")
@@ -725,7 +405,7 @@ def handle_location(message):
             data.setdefault("listing_type", "offer")
             data.setdefault("author_gender", None)
             data["district"] = detected_district
-            data["lat"], data["lng"] = blur_location(message.location.latitude, message.location.longitude)
+            data["lat"], data["lng"] = message.location.latitude, message.location.longitude
             data["flow_step"] = AddListingStates.university
 
         buttons = [types.InlineKeyboardButton(uni, callback_data=f"uni_{uni}") for uni in UNIVERSITIES]
@@ -888,6 +568,9 @@ def handle_description(message):
 def handle_phone_visibility(call):
     bot.answer_callback_query(call.id)
     if call.data == "phone_no":
+        if not call.from_user.username:
+            bot.send_message(call.message.chat.id,"Telegram username yo'q. Telefon ko'rsatishni tanlang yoki Telegram sozlamalarida username qo'shing.")
+            return
         with draft_data(call.from_user.id, call.message.chat.id) as data:
             data["phone"] = None
             data["photos"] = []
@@ -1029,84 +712,48 @@ def handle_confirm(call):
     bot.answer_callback_query(call.id)
     if call.data == "confirm_yes":
         try:
-            listing_id = save_listing_to_db(call.from_user.id, call.message.chat.id, call.from_user.username)
+            created = save_listing_to_db(call.from_user.id, call.message.chat.id, call.from_user.username)
+        except ListingServiceError as exc:
+            bot.send_message(call.message.chat.id,exc.message)
+            return
         except Exception:
             print(f"ERROR in save_listing_to_db: {traceback.format_exc()}")
             bot.send_message(call.message.chat.id, "E'lonni saqlashda xatolik yuz berdi. Iltimos, qayta urinib ko'ring.")
             return
-        bot.edit_message_text(f"E'lon joylashtirildi. ID: {listing_id}", call.message.chat.id, call.message.message_id)
+        label="E’lon tekshiruvga yuborildi" if created["status"]=="hidden_pending_review" else "E’lon joylashtirildi"
+        bot.edit_message_text(f"{label}. ID: {created['listing_id']}", call.message.chat.id, call.message.message_id)
         clear_draft(call.from_user.id, call.message.chat.id)
     else:
         bot.edit_message_text("E'lon yaratish bekor qilindi.", call.message.chat.id, call.message.message_id)
         clear_draft(call.from_user.id, call.message.chat.id)
 
 
-def save_listing_to_db(user_id, chat_id, username=None):
-    with draft_data(user_id, chat_id) as data:
-        missing = missing_listing_fields(data)
-        if missing:
-            raise ValueError(f"Incomplete listing draft: {', '.join(missing)}")
-        amenities = data.get("amenities", [])
-        amenity_flags = {column: 1 if key in amenities else 0 for key, _, column in AMENITIES}
-        needed_val = data.get("needed")
-        needed_int = 3 if needed_val == "3" else int(needed_val)
-
-        conn = get_db()
-        cursor = conn.cursor()
-        photo_bytes_list = []
-        for file_id in data.get("photos", []):
-            file_info = bot.get_file(file_id)
-            photo_bytes_list.append(bot.download_file(file_info.file_path))
-        payload = {
-            "university": data.get("university"),
-            "district": data.get("district"),
-            "housing_type": data.get("housing_type"),
-            "description": data.get("description"),
-            "phone_number": data.get("phone"),
-            "room_count": data.get("room_count"),
-            "author_gender": data.get("author_gender"),
-            "preferred_gender": data.get("preferred_gender"),
-            "lat": data["lat"],
-            "lng": data["lng"],
-            "price": data["price"],
-            "people_needed": needed_int,
-            **amenity_flags,
-        }
-        user = {
-            "telegram_user_id": user_id,
-            "telegram_username": username or "",
-            "bot_started_at": True,
-        }
+def save_listing_to_db(user_id,chat_id,username=None):
+    with draft_data(user_id,chat_id) as data:
+        if missing_listing_fields(data):
+            raise ListingServiceError('E’lon ma’lumotlari to‘liq emas.')
+        photos=[]
+        for file_id in data.get('photos',[]):
+            info=bot.get_file(file_id)
+            if info.file_size and info.file_size>5*1024*1024:
+                raise ListingServiceError('Rasm 5 MB dan katta',413)
+            photos.append(bot.download_file(info.file_path))
+        payload={key:data.get(key) for key in ('university','district','housing_type','description','room_count','author_gender','preferred_gender','lat','lng','price')}
+        payload.update(phone_number=data.get('phone'),people_needed=data.get('needed'),**{column:key in data.get('amenities',[]) for key,_,column in AMENITIES})
+        conn=get_db();created=None;committed=False
         try:
-            created = create_offer_listing(
-                cursor,
-                user,
-                payload,
-                photo_bytes_list,
-                UPLOAD_DIR,
-                get_listing_photo_column(cursor),
-            )
-        except ListingServiceError:
-            conn.rollback()
+            cursor=conn.cursor()
+            user=cursor.execute('SELECT * FROM users WHERE telegram_user_id=?',(user_id,)).fetchone()
+            created=create_offer_listing(cursor,user,payload,photos,UPLOAD_DIR,get_listing_photo_column(cursor))
+            conn.commit();committed=True
+            return created
+        except Exception:
+            conn.rollback();raise
+        finally:
+            if created and not committed:
+                for key in created['photo_keys']:delete_photo(key,UPLOAD_DIR)
             conn.close()
-            raise
-        listing_id = created["listing_id"]
-        duplicate_matches = created["duplicate_matches"]
-        if duplicate_matches:
-            first_match = duplicate_matches[0]
-            send_admin_notification(
-                f"Yangi e'lon bot orqali foto bo'yicha dublikatga o'xshaydi va tekshiruvga yashirildi.\n"
-                f"E'lon: {listing_id}\n"
-                f"O'xshash e'lon: {first_match['listing_id']}\n"
-                f"Masofa: {first_match['distance']}\n\n"
-                f"Tasdiqlash: /review {listing_id} approve\n"
-                f"Ban qilish: /review {listing_id} ban"
-            )
-        else:
-            notify_matching_search_preferences(cursor, listing_id)
-        conn.commit()
-        conn.close()
-        return listing_id
+
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "type_seek")
@@ -1262,28 +909,10 @@ def run_search_and_reply(user_id, chat_id):
         amenities = data.get("s_amenities", [])
         district = data.get("s_district")
 
-    query = "SELECT * FROM listings WHERE status = 'active' AND listing_type = 'offer'"
-    params = []
-    if desired_gender and desired_gender != "any":
-        query += " AND (author_gender = ? OR author_gender IS NULL)"
-        params.append(desired_gender)
-    if seeker_gender:
-        query += " AND (preferred_gender = ? OR preferred_gender = 'any' OR preferred_gender IS NULL)"
-        params.append(seeker_gender)
-    if price_min is not None:
-        query += " AND price_per_person >= ?"
-        params.append(price_min)
-    if price_max is not None:
-        query += " AND price_per_person <= ?"
-        params.append(price_max)
-    if district:
-        query += " AND district = ?"
-        params.append(district)
-    for amenity in amenities:
-        column = AMENITY_COLUMNS.get(amenity)
-        if column:
-            query += f" AND {column} = 1"
-    query += " ORDER BY created_at DESC LIMIT 30"
+    filters=bot_filters(data)
+    query,params=search_clause(filters,prefix='')
+    query='SELECT * FROM listings WHERE '+query+' ORDER BY created_at DESC,id DESC LIMIT 30'
+    save_search_preferences(user_id,data)
 
     conn = get_db()
     cursor = conn.cursor()
@@ -1291,12 +920,6 @@ def run_search_and_reply(user_id, chat_id):
     conn.close()
 
     if not results:
-        save_search_preferences(user_id, {
-            "s_price_min": price_min,
-            "s_price_max": price_max,
-            "s_amenities": amenities,
-            "s_district": district,
-        })
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("🗺 Xaritada ko'rish", url=f"{SITE_URL}/xarita?listing_type=offer"))
         bot.send_message(
@@ -1314,7 +937,7 @@ def run_search_and_reply(user_id, chat_id):
         clear_draft(user_id, chat_id)
         return
 
-    bot.send_message(chat_id, f"{len(results)} ta mos e'lon topildi:")
+    bot.send_message(chat_id, f"{len(results)} ta mos e'lon topildi. Qidiruv saqlandi: yangi mos e’lon uchun xabar yuboramiz.")
     for row in results:
         text = (
             f"💰 {format_price(row['price_per_person'])} so'm/kishi\n"
@@ -1339,8 +962,9 @@ def my_listings(message):
     try:
         conn = get_db()
         cursor = conn.cursor()
+        expire_listings(cursor);conn.commit()
         cursor.execute(
-            "SELECT * FROM listings WHERE telegram_user_id = ? AND status IN ('active', 'hidden_pending_review')",
+            "SELECT * FROM listings WHERE telegram_user_id = ? AND status != 'removed'",
             (message.from_user.id,),
         )
         listings = cursor.fetchall()
@@ -1354,7 +978,7 @@ def my_listings(message):
             text = (
                 f"ID: {listing['id']}\n"
                 f"Narx: {format_price(listing['price_per_person'])} so'm\n"
-                f"Status: {listing['status']}"
+                f"Holat: {STATUS_LABELS.get(effective_status(listing), 'Tekshiruvda')}"
             )
             markup = types.InlineKeyboardMarkup(row_width=2)
             markup.add(
@@ -1367,29 +991,22 @@ def my_listings(message):
         bot.reply_to(message, "E'lonlarni olishda xatolik yuz berdi.")
 
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith(("del_", "ext_")))
+@bot.callback_query_handler(func=lambda call:call.data.startswith(('del_','ext_')))
 def handle_manage_listing(call):
-    action, listing_id_str = call.data.split("_", 1)
-    listing_id = int(listing_id_str)
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT telegram_user_id FROM listings WHERE id = ?", (listing_id,))
-    row = cursor.fetchone()
-
-    if not row or row[0] != call.from_user.id:
-        bot.answer_callback_query(call.id, "Bu sizning e'loningiz emas.")
+    action,listing_id=call.data.split('_',1)
+    if not listing_id.isdigit():return
+    conn=get_db()
+    try:
+        status=manage_listing(conn.cursor(),int(listing_id),call.from_user.id,'remove' if action=='del' else 'extend')
+        conn.commit();bot.answer_callback_query(call.id,'Yangilandi.')
+        bot.edit_message_text('O‘chirildi.' if status=='removed' else 'E’lon yangilandi.',call.message.chat.id,call.message.message_id)
+    except ListingServiceError as exc:
+        conn.rollback();bot.answer_callback_query(call.id,exc.message,show_alert=True)
+    except Exception:
+        conn.rollback();traceback.print_exc();bot.answer_callback_query(call.id,'Saqlab bo‘lmadi. Qayta urinib ko‘ring.',show_alert=True)
+    finally:
         conn.close()
-        return
 
-    if action == "del":
-        conn.execute("UPDATE listings SET status = 'removed' WHERE id = ?", (listing_id,))
-        bot.answer_callback_query(call.id, "O'chirildi.")
-    elif action == "ext":
-        conn.execute("UPDATE listings SET expires_at = datetime('now', '+7 days') WHERE id = ?", (listing_id,))
-        bot.answer_callback_query(call.id, "Uzaytirildi.")
-    conn.commit()
-    conn.close()
-    bot.edit_message_text("Yangilandi.", chat_id=call.message.chat.id, message_id=call.message.message_id)
 
 
 def current_flow_step(user_id, chat_id):
@@ -1412,6 +1029,25 @@ def route_document_by_flow_step(message):
 @bot.message_handler(content_types=["text"])
 def route_text_by_flow_step(message):
     text = (message.text or "").strip()
+    with draft_data(message.from_user.id,message.chat.id) as data:
+        token=data.get('web_login_token')
+    if token and not text.startswith('/'):
+        conn=get_db()
+        try:
+            ok=len(text)==6 and text.isdigit() and approve_challenge(conn.cursor(),token,text,message.from_user.id)
+            conn.commit()
+        finally:
+            conn.close()
+        if ok:
+            with draft_data(message.from_user.id,message.chat.id) as data:
+                data.pop('web_login_token',None)
+                previous=data.pop('web_login_previous_step',None)
+                if previous:data['flow_step']=previous
+                else:data.pop('flow_step',None)
+            bot.reply_to(message,'Kirish tasdiqlandi. Saytga qayting.')
+        else:
+            bot.reply_to(message,'Kod noto‘g‘ri yoki eskirgan. 5 urinishdan keyin kirishni qayta boshlang.')
+        return
     if text.startswith("/") and text.lower() not in {"/skip", "/done"}:
         return
 
@@ -1456,5 +1092,12 @@ def route_text_by_flow_step(message):
         handle_search_price_max(message)
 
 
-print("Bot started...")
-bot.infinity_polling()
+def run():
+    if not TOKEN:raise RuntimeError('BOT_TOKEN is required')
+    validate_storage()
+    init_db()
+    stop,worker=start_worker()
+    try:bot.infinity_polling()
+    finally:stop.set();worker.join(timeout=10)
+
+if __name__=='__main__':run()
