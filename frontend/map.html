@@ -235,7 +235,7 @@ body.serp-mode .card:nth-child(n+5){animation-delay:.16s}
     <button type="button" class="search-icon-btn" id="searchIconBtn" tabindex="-1" aria-hidden="true">
      <span class="material-symbols-outlined" id="searchIcon" data-fallback="?">search</span>
     </button>
-    <input id="searchInput" type="search" placeholder="Tuman yoki Universitet qidirish...">
+    <input id="searchInput" type="search" aria-label="Tuman yoki universitet bo'yicha qidirish" placeholder="Tuman yoki universitet qidirish...">
     <span class="search-tune material-symbols-outlined" data-fallback="=">tune</span>
    </div>
    <div class="chip-row" id="filters">
@@ -243,15 +243,15 @@ body.serp-mode .card:nth-child(n+5){animation-delay:.16s}
      <button class="price-chip-toggle" id="priceToggle" type="button" aria-expanded="false" title="Narx oralig'i">
       <span class="material-symbols-outlined" data-fallback="$">payments</span><span class="chip-label" id="priceChipLabel">Narx</span>
      </button>
-     <div class="price-fields" aria-label="Narx oralig'i">
-      <input id="priceMin" type="text" inputmode="numeric" placeholder="dan">
-      <input id="priceMax" type="text" inputmode="numeric" placeholder="gacha">
+     <div class="price-fields" role="group" aria-label="Narx oralig'i">
+      <input id="priceMin" type="text" inputmode="numeric" aria-label="Minimal narx, so'm" placeholder="dan">
+      <input id="priceMax" type="text" inputmode="numeric" aria-label="Maksimal narx, so'm" placeholder="gacha">
      </div>
     </div>
-    <button class="chip" data-filter="has_wifi" type="button" title="Wi-Fi"><span class="material-symbols-outlined" data-fallback="~">wifi</span><span class="chip-label">Wi-Fi</span></button>
-    <button class="chip" data-filter="has_ac" type="button" title="Konditsioner"><span class="material-symbols-outlined" data-fallback="*">ac_unit</span><span class="chip-label">Konditsioner</span></button>
-    <button class="chip" data-filter="has_washing_machine" type="button" title="Kir yuvish"><span class="material-symbols-outlined" data-fallback="[]">local_laundry_service</span><span class="chip-label">Kir yuvish</span></button>
-    <button class="chip" data-filter="near_metro" type="button" title="Metro"><span class="material-symbols-outlined" data-fallback="=">train</span><span class="chip-label">Metro</span></button>
+    <button class="chip" aria-pressed="false" data-filter="has_wifi" type="button" title="Wi-Fi"><span class="material-symbols-outlined" data-fallback="~">wifi</span><span class="chip-label">Wi-Fi</span></button>
+    <button class="chip" aria-pressed="false" data-filter="has_ac" type="button" title="Konditsioner"><span class="material-symbols-outlined" data-fallback="*">ac_unit</span><span class="chip-label">Konditsioner</span></button>
+    <button class="chip" aria-pressed="false" data-filter="has_washing_machine" type="button" title="Kir yuvish"><span class="material-symbols-outlined" data-fallback="[]">local_laundry_service</span><span class="chip-label">Kir yuvish</span></button>
+    <button class="chip" aria-pressed="false" data-filter="near_metro" type="button" title="Metro"><span class="material-symbols-outlined" data-fallback="=">train</span><span class="chip-label">Metro</span></button>
    </div>
   </div>
   <a class="fab" data-bot-start="add" href="https://t.me/klapa_net_bot?start=add" target="_blank">
@@ -282,7 +282,7 @@ body.serp-mode .card:nth-child(n+5){animation-delay:.16s}
   <div class="detail-body" id="detailBody"></div>
  </article>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -590,7 +590,17 @@ async function fetchDetail(item){
 }
 async function openDetail(id){
  let item = allListings.find(entry => Number(entry.id) === Number(id));
- if(!item) return;
+ if(!item){
+  // Deep links (bot, notifications, shares) may point outside the current filters.
+  try{
+   const res = await fetch(`/api/listings/${encodeURIComponent(Number(id))}`);
+   if(!res.ok) throw new Error("Listing unavailable");
+   item = Object.assign(await res.json(), {_detailLoaded:true});
+  }catch(e){
+   showToast("E'lon topilmadi yoki muddati tugagan.");
+   return;
+  }
+ }
  markViewed(id);
  item = await fetchDetail(item);
  document.querySelectorAll(".card").forEach(card => card.classList.toggle("selected", Number(card.dataset.id) === Number(id)));
@@ -653,8 +663,8 @@ async function toggleFavorite(event, id){
   const response = await fetch(`/api/favorites/${id}`, { method: nextState ? "POST" : "DELETE" });
   if(response.status === 401) throw new Error("auth");
   if(!response.ok) throw new Error("favorite");
-  if(nextState) showToast(`E'lon izbrannoega qo'shildi. Bir nechta e'lonni saqlab, <a href="/favorites">Saqlanganlarda solishtirishingiz mumkin</a>.`);
-  else showToast("E'lon izbrannoedan olib tashlandi.");
+  if(nextState) showToast(`E'lon saqlanganlarga qo'shildi. Bir nechta e'lonni saqlab, <a href="/favorites">Saqlanganlarda solishtirishingiz mumkin</a>.`);
+  else showToast("E'lon saqlanganlardan olib tashlandi.");
  }catch(e){
   item.is_favorite = !nextState;
   render();
@@ -716,21 +726,10 @@ function initViewFromUrl(){
 function openSharedListingFromUrl(){
  if(sharedListingOpened) return;
  const id = new URLSearchParams(window.location.search).get("listing");
- if(!id) return;
- const item = allListings.find(entry => Number(entry.id) === Number(id));
- if(!item) return;
+ if(!id || !/^\d+$/.test(id)) return;
  sharedListingOpened = true;
  toggleSerpMode(true);
  setTimeout(() => openDetail(id), 120);
-}
-function getReporterKey(){
- const storageKey = "sigamiz_reporter_key";
- let key = localStorage.getItem(storageKey);
- if(!key){
-  key = window.crypto && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  localStorage.setItem(storageKey, key);
- }
- return key;
 }
 async function reportListing(id){
  const reason = prompt("Shikoyat sababi (masalan: makler, spam):");
@@ -768,7 +767,7 @@ document.querySelectorAll("[data-type]").forEach(button => button.addEventListen
 document.querySelectorAll("[data-filter]").forEach(button => button.addEventListener("click", () => {
  const key = button.dataset.filter;
  activeFilters.has(key) ? activeFilters.delete(key) : activeFilters.add(key);
- button.classList.toggle("active");
+ button.setAttribute("aria-pressed", String(button.classList.toggle("active")));
  loadListings();
 }));
 document.getElementById("priceToggle").addEventListener("click", () => {

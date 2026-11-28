@@ -47,8 +47,8 @@
     <div class="field full"><label for="address">Manzil</label><input id="address" type="text" placeholder="Masalan: TATU yonida, Yunusobod"><div class="location-actions"><button type="button" id="detectLocation">Joylashuvni aniqlash</button><button type="button" id="findAddress">Manzilni topish</button></div><div class="location-status" id="locationStatus" role="status" tabindex="-1">Manzil yozing yoki lokatsiyani avtomatik aniqlang.</div></div>
     <div class="field hidden-field"><label for="lat">Lat</label><input id="lat" type="hidden" step="0.000001" value=""></div>
     <div class="field hidden-field"><label for="lng">Lng</label><input id="lng" type="hidden" step="0.000001" value=""></div>
-    <div class="field full"><label for="phone_number">Telefon</label><input id="phone_number" type="tel" placeholder="+998901234567"></div>
-    <div class="field full"><label>Qulayliklar</label><div class="checks" id="amenityChecks"></div></div>
+    <div class="field full"><label for="phone_number">Telefon</label><input id="phone_number" type="tel" autocomplete="tel" aria-describedby="phoneHint" placeholder="+998901234567"><div class="hint" id="phoneHint">Ixtiyoriy. Telegram username bo'lmasa, telefon majburiy.</div></div>
+    <div class="field full"><label id="amenityLabel">Qulayliklar</label><div class="checks" id="amenityChecks" role="group" aria-labelledby="amenityLabel"></div></div>
     <div class="field full"><label for="description">Tavsif</label><textarea id="description" maxlength="1000"></textarea></div>
     <div class="field full"><label for="photos">Rasmlar</label><input id="photos" type="file" accept="image/*" multiple><div class="hint">5 tagacha rasm yuklang.</div><div class="photo-row" id="preview"></div></div>
    </div>
@@ -94,7 +94,9 @@ async function mountTelegramLogin(){
 async function loadMe(){
  const data=await fetch("/api/me").then(res=>{if(!res.ok)throw Error("Profil yuklanmadi");return res.json();}).catch(()=>({user:null}));
  currentUser=data.user;
- document.getElementById("phone_number").required=Boolean(currentUser&&!currentUser.telegram_username);
+ const phoneRequired=Boolean(currentUser&&!currentUser.telegram_username);
+ document.getElementById("phone_number").required=phoneRequired;
+ document.getElementById("phoneHint").textContent=phoneRequired?"Majburiy: Telegram akkauntingizda username yo'q, bog'lanish uchun telefon kerak.":"Ixtiyoriy. Telegram username bo'lmasa, telefon majburiy.";
  await SigamizDraft.bind(currentUser?.telegram_user_id, photos=>{
   selectedPhotos=photos;
   document.getElementById('preview').innerHTML=photos.map(src=>`<div class="thumb"><img src="${SigamizUI.escapeHtml(src)}" alt="Qoralamadagi rasm"></div>`).join('');
