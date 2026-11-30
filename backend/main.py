@@ -92,7 +92,7 @@ def current_user_id(request: Request | None = None, sigamiz_session: str | None 
 def require_user_id(request: Request | None = None, sigamiz_session: str | None = None):
     user_id = current_user_id(request, sigamiz_session)
     if not user_id:
-        raise HTTPException(status_code=401, detail="Telegram login required")
+        raise HTTPException(status_code=401, detail="Avval Telegram orqali kiring")
     return user_id
 
 def upsert_user(cursor, telegram_user_id, username=None, first_name=None, last_name=None, photo_url=None, bot_started=False):
@@ -220,12 +220,12 @@ def get_listing_detail(listing_id: int, request: Request):
         ).fetchone()
         if not listing:
             conn.close()
-            raise HTTPException(status_code=404, detail="Listing not found")
+            raise HTTPException(status_code=404, detail="E'lon topilmadi")
         user_id = current_user_id(request)
         is_public = cursor.execute("SELECT 1 FROM listings WHERE id=? AND status='active' AND datetime(expires_at)>datetime('now')",(listing_id,)).fetchone()
         if not is_public and listing["telegram_user_id"] != user_id:
             conn.close()
-            raise HTTPException(status_code=404, detail="Listing not found")
+            raise HTTPException(status_code=404, detail="E'lon topilmadi")
 
         photos = get_listing_photos(cursor, [listing_id]).get(listing_id, [])
         favorite_ids, viewed_map = get_user_listing_state(cursor, user_id, [listing_id])
@@ -334,7 +334,7 @@ def complete_telegram_bot_login(payload: dict, response: Response, request: Requ
         ).fetchone()
         if not row:
             conn.close()
-            raise HTTPException(status_code=404, detail="Login token expired")
+            raise HTTPException(status_code=404, detail="Kirish kodi eskirgan")
         if not row["telegram_user_id"] or not row['approved_at']:
             conn.close()
             return {"ok": False, "pending": True}
@@ -347,7 +347,7 @@ def complete_telegram_bot_login(payload: dict, response: Response, request: Requ
         if cursor.rowcount != 1:
             conn.rollback()
             conn.close()
-            raise HTTPException(409, 'Login already completed')
+            raise HTTPException(409, 'Kirish allaqachon yakunlangan')
         conn.commit()
         conn.close()
         response.set_cookie(
@@ -399,7 +399,7 @@ def get_config():
 def geocode_address(address: str):
     query = (address or "").strip()
     if not query:
-        raise HTTPException(status_code=400, detail="address is required")
+        raise HTTPException(status_code=400, detail="Manzil kiriting")
     if len(query) > 200:
         raise HTTPException(status_code=400, detail="Manzil juda uzun")
     if not YANDEX_GEOCODER_KEY:
@@ -424,7 +424,7 @@ def geocode_address(address: str):
         raise HTTPException(status_code=502, detail="Yandex geocoder request failed")
 
     if not members:
-        raise HTTPException(status_code=404, detail="Address not found")
+        raise HTTPException(status_code=404, detail="Manzil topilmadi")
 
     geo_object = members[0]["GeoObject"]
     lon, lat = geo_object["Point"]["pos"].split()
@@ -468,7 +468,7 @@ def add_favorite(listing_id: int, request: Request):
         listing = cursor.execute("SELECT id FROM listings WHERE id = ? AND status = 'active' AND datetime(expires_at) > datetime('now')", (listing_id,)).fetchone()
         if not listing:
             conn.close()
-            raise HTTPException(status_code=404, detail="Listing not found")
+            raise HTTPException(status_code=404, detail="E'lon topilmadi")
         cursor.execute(
             "INSERT OR IGNORE INTO favorites (telegram_user_id, listing_id) VALUES (?, ?)",
             (user_id, listing_id),
@@ -503,7 +503,7 @@ def mark_listing_viewed(listing_id: int, request: Request):
         listing = cursor.execute("SELECT id FROM listings WHERE id = ? AND status = 'active' AND datetime(expires_at) > datetime('now')", (listing_id,)).fetchone()
         if not listing:
             conn.close()
-            raise HTTPException(status_code=404, detail="Listing not found")
+            raise HTTPException(status_code=404, detail="E'lon topilmadi")
         cursor.execute(
             """
             INSERT INTO listing_views (telegram_user_id, listing_id, viewed_at)
@@ -639,13 +639,13 @@ def report_listing(listing_id: int, reason: str, request: Request):
         ).fetchone()
         if not owner_row:
             conn.close()
-            raise HTTPException(status_code=404, detail="Listing not found")
+            raise HTTPException(status_code=404, detail="E'lon topilmadi")
         if effective_status(owner_row) != 'active':
             conn.close()
-            raise HTTPException(status_code=404, detail="Listing not found")
+            raise HTTPException(status_code=404, detail="E'lon topilmadi")
         if owner_row["telegram_user_id"] == reporter_id:
             conn.close()
-            raise HTTPException(status_code=400, detail="You cannot report your own listing")
+            raise HTTPException(status_code=400, detail="O'z e'loningiz ustidan shikoyat qilib bo'lmaydi")
 
         report_columns = {row[1] for row in cursor.execute("PRAGMA table_info(reports)").fetchall()}
         reporter_column = None

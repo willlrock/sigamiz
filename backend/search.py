@@ -1,7 +1,7 @@
 """The same search contract powers API queries, the bot and notifications."""
 import json
 from backend.catalogs import AMENITIES, DISTRICTS, HOUSING_TYPES, UNIVERSITIES
-from backend.listing_service import ListingServiceError, parse_int_field, bool_from_payload
+from backend.listing_service import ListingServiceError, parse_int_field, bool_from_payload, field_label
 
 AMENITY_COLUMNS = tuple(column for _, _, column in AMENITIES)
 
@@ -24,7 +24,7 @@ def normalize_filters(payload):
     for key, choices in (("housing_type", HOUSING_TYPES), ("university", UNIVERSITIES), ("seeker_gender", ("male", "female", "any")), ("preferred_gender", ("male", "female", "any"))):
         value = payload.get(key) or None
         if value is not None and value not in choices:
-            raise ListingServiceError(f"{key}: noto'g'ri qiymat")
+            raise ListingServiceError(f"{field_label(key)}: noto'g'ri qiymat")
         result[key] = value
     for column in AMENITY_COLUMNS:
         result[column] = bool_from_payload(payload, column)

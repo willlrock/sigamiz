@@ -26,6 +26,31 @@ class AuditRegressionTests(unittest.TestCase):
     execute = fixtures.SharedRulesTests.execute
     image = fixtures.SharedRulesTests.image
 
+    def test_validation_errors_are_in_uzbek(self):
+        # The site shows `detail` as-is; it used to say e.g. "price is too small".
+        cases = [
+            (dict(self.payload, price=0), "Narx kamida 1 bo'lishi kerak"),
+            (dict(self.payload, price=200_000_000), "Narx ko'pi bilan 100 000 000 bo'lishi kerak"),
+            (dict(self.payload, lat=''), 'Lokatsiyani aniqlang'),
+            (dict(self.payload, lat=55.75), 'Toshkent hududidan tashqarida'),
+            (dict(self.payload, district=''), 'Tuman, universitet va uy turini tanlang'),
+            (dict(self.payload, author_gender='x'), 'Jinsingizni tanlang'),
+        ]
+        from backend.listing_service import validate_offer_payload
+        for payload, message in cases:
+            with self.subTest(message=message), self.assertRaises(ListingServiceError) as raised:
+                validate_offer_payload(payload)
+            self.assertIn(message, raised.exception.message)
+            self.assertNotRegex(raised.exception.message, r'is (required|too)|must be')
+
+    def test_api_not_found_and_own_report_messages_are_in_uzbek(self):
+        listing = self.create()['listing_id']
+        client = TestClient(main.app)
+        self.assertEqual(client.get('/api/listings/999999').json()['detail'], "E'lon topilmadi")
+        client.cookies.set('sigamiz_session', main.make_session_cookie(6_000_000_001))
+        response = client.post('/api/report', params={'listing_id': listing, 'reason': 'test'})
+        self.assertEqual((response.status_code, response.json()['detail']), (400, "O'z e'loningiz ustidan shikoyat qilib bo'lmaydi"))
+
     def test_stale_saved_search_does_not_block_publication(self):
         self.user(6_000_000_002); self.user(6_000_000_003)
         self.execute("INSERT INTO search_preferences (telegram_user_id, districts) VALUES (?, ?)", (6_000_000_002, '["Renamed district"]'))

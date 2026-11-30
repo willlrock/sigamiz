@@ -18,60 +18,79 @@ class ListingServiceError(Exception):
         self.status_code = status_code
 
 
+# User-facing names of payload fields: errors are shown as-is on the site and in the bot.
+FIELD_LABELS = {
+    "price": "Narx", "price_min": "Minimal narx", "price_max": "Maksimal narx",
+    "room_count": "Xona soni", "people_needed": "Kerakli odam soni",
+    "district": "Tuman", "university": "Universitet", "housing_type": "Uy turi",
+    "description": "Tavsif", "phone_number": "Telefon", "author_gender": "Jins",
+    "preferred_gender": "Xonadosh jinsi", "seeker_gender": "Jins",
+    "has_wifi": "Wi-Fi", "has_ac": "Konditsioner", "has_washing_machine": "Kir yuvish mashinasi",
+    "no_landlord_in_yard": "Xo'jayin hovlida turmaydi", "near_metro": "Metro yaqin",
+}
+
+
+def field_label(key):
+    return FIELD_LABELS.get(key, key)
+
+
+def format_number(value):
+    return f"{value:,}".replace(",", " ")
+
+
 def bool_from_payload(payload, key):
     raw = payload.get(key, False)
     if raw in (True, 1, "1", "true", "on", "yes"):
         return 1
     if raw in (False, 0, None, "", "0", "false", "off", "no"):
         return 0
-    raise ListingServiceError(f"{key}: noto'g'ri qiymat")
+    raise ListingServiceError(f"{field_label(key)}: noto'g'ri qiymat")
 
 
 def parse_int_field(payload, key, *, minimum=None, maximum=None, required=True):
+    label = field_label(key)
     raw = payload.get(key)
     if raw in (None, ""):
         if required:
-            raise ListingServiceError(f"{key} is required")
+            raise ListingServiceError(f"{label}: qiymat kiriting")
         return None
     if isinstance(raw, bool) or not isinstance(raw, (str, int)):
-        raise ListingServiceError(f"{key}: butun son kiriting")
+        raise ListingServiceError(f"{label}: butun son kiriting")
     if isinstance(raw, str):
         raw = raw.replace(" ", "").replace("\u00a0", "")
         if not raw.isdigit():
-            raise ListingServiceError(f"{key}: butun son kiriting")
+            raise ListingServiceError(f"{label}: butun son kiriting")
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        raise ListingServiceError(f"{key} must be a number")
+        raise ListingServiceError(f"{label}: butun son kiriting")
     if minimum is not None and value < minimum:
-        raise ListingServiceError(f"{key} is too small")
+        raise ListingServiceError(f"{label} kamida {format_number(minimum)} bo'lishi kerak")
     if maximum is not None and value > maximum:
-        raise ListingServiceError(f"{key} is too large")
+        raise ListingServiceError(f"{label} ko'pi bilan {format_number(maximum)} bo'lishi kerak")
     return value
 
 
 def parse_float_field(payload, key, *, minimum=None, maximum=None):
     raw = payload.get(key)
-    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
-        raise ListingServiceError(f"{key}: noto'g'ri koordinata")
     if raw in (None, ""):
-        raise ListingServiceError(f"{key} is required")
+        raise ListingServiceError("Lokatsiyani aniqlang yoki manzilni toping")
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        raise ListingServiceError("Lokatsiya noto'g'ri")
     try:
         value = float(raw)
     except (TypeError, ValueError):
-        raise ListingServiceError(f"{key} must be a number")
+        raise ListingServiceError("Lokatsiya noto'g'ri")
     if not math.isfinite(value):
-        raise ListingServiceError(f"{key}: noto'g'ri koordinata")
-    if minimum is not None and value < minimum:
-        raise ListingServiceError(f"{key} is too small")
-    if maximum is not None and value > maximum:
-        raise ListingServiceError(f"{key} is too large")
+        raise ListingServiceError("Lokatsiya noto'g'ri")
+    if (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
+        raise ListingServiceError("Lokatsiya Toshkent hududidan tashqarida")
     return value
 
 
 def decode_photo_data(photo_data):
     if not isinstance(photo_data, str) or not photo_data:
-        raise ListingServiceError("photo is empty")
+        raise ListingServiceError("Rasm bo'sh")
     if len(photo_data) > 5 * 1024 * 1024 * 4 // 3 + 256:
         raise ListingServiceError("Har bir rasm 5 MB dan kichik bo'lishi kerak", 413)
     encoded = str(photo_data)
@@ -80,7 +99,7 @@ def decode_photo_data(photo_data):
     try:
         return base64.b64decode(encoded, validate=True)
     except binascii.Error:
-        raise ListingServiceError("photo must be base64")
+        raise ListingServiceError("Rasmni ochib bo‘lmadi")
 
 
 def average_image_hash(image):
@@ -135,7 +154,7 @@ def validate_offer_payload(payload):
     for key in ('district', 'university', 'housing_type', 'description', 'phone_number', 'author_gender', 'preferred_gender'):
         value = payload.get(key)
         if value is not None and (not isinstance(value, str) or len(value) > (1000 if key == 'description' else 80)):
-            raise ListingServiceError(f"{key}: noto'g'ri matn")
+            raise ListingServiceError(f"{field_label(key)}: noto'g'ri matn")
     district = (payload.get("district") or "").strip()[:80]
     university = (payload.get("university") or "").strip()[:80]
     housing_type = (payload.get("housing_type") or "").strip()[:80]
@@ -144,15 +163,15 @@ def validate_offer_payload(payload):
     author_gender = (payload.get("author_gender") or "").strip()
     preferred_gender = (payload.get("preferred_gender") or "").strip()
     if not district or not university or not housing_type:
-        raise ListingServiceError("district, university and housing_type are required")
+        raise ListingServiceError("Tuman, universitet va uy turini tanlang")
     if district not in DISTRICTS or university not in UNIVERSITIES or housing_type not in HOUSING_TYPES:
         raise ListingServiceError("Tuman, universitet yoki uy turi noto'g'ri")
     if phone_number:
         phone_number = normalize_phone(phone_number)
     if author_gender not in {"male", "female"}:
-        raise ListingServiceError("author_gender must be male or female")
+        raise ListingServiceError("Jinsingizni tanlang")
     if preferred_gender not in {"male", "female", "any"}:
-        raise ListingServiceError("preferred_gender must be male, female or any")
+        raise ListingServiceError("Xonadosh jinsini tanlang")
     return {
         "district": district,
         "university": university,
@@ -176,9 +195,9 @@ def validate_offer_payload(payload):
 
 def create_offer_listing(cursor, user, payload, photo_bytes_list, upload_dir, photo_column):
     if not user:
-        raise ListingServiceError("Telegram login required", status_code=401)
+        raise ListingServiceError("Avval Telegram orqali kiring", status_code=401)
     if user["bot_started_at"] is None:
-        raise ListingServiceError("Bot must be started before publishing", status_code=403)
+        raise ListingServiceError("E'lon joylash uchun avval Telegram botni ishga tushiring", status_code=403)
     if getattr(cursor, 'is_postgres', False):
         cursor.execute('SELECT telegram_user_id FROM users WHERE telegram_user_id = ? FOR UPDATE', (user['telegram_user_id'],))
     elif not cursor.connection.in_transaction:
