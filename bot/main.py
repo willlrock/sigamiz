@@ -71,6 +71,7 @@ class SearchStates:
 AMENITY_LABELS = {key: label for key, label, _ in AMENITIES}
 AMENITY_COLUMNS = {key: column for key, _, column in AMENITIES}
 MAX_INLINE_RESULTS = 8
+SEARCH_LIMIT = 30
 
 
 
@@ -314,6 +315,57 @@ def start_add_flow(message):
     bot.reply_to(message, "Nima qilmoqchisiz?", reply_markup=main_menu_markup())
 
 
+# Registered before the flow handlers: telebot dispatches to the first matching handler,
+# so a command typed mid-flow (e.g. /my while entering the price) must not be taken as input.
+@bot.message_handler(commands=["my"])
+def my_listings(message):
+    try:
+        conn = get_db()
+        try:
+            cursor = conn.cursor()
+            expire_listings(cursor)
+            conn.commit()
+            listings = cursor.execute(
+                "SELECT * FROM listings WHERE telegram_user_id = ? AND status != 'removed' ORDER BY created_at DESC, id DESC",
+                (message.from_user.id,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        if not listings:
+            bot.reply_to(message, "Sizda e'lon yo'q. Yangi e'lon uchun /add yuboring.")
+            return
+
+        for listing in listings:
+            text = (
+                f"ID: {listing['id']}\n"
+                f"📍 {listing['district'] or '-'}, {listing['university'] or '-'}\n"
+                f"Narx: {format_price(listing['price_per_person'])} so'm\n"
+                f"Holat: {STATUS_LABELS.get(effective_status(listing), 'Tekshiruvda')}"
+            )
+            bot.send_message(message.chat.id, text, reply_markup=manage_markup(listing['id']))
+    except Exception:
+        print(f"ERROR in my_listings: {traceback.format_exc()}")
+        bot.reply_to(message, "E'lonlarni olishda xatolik yuz berdi.")
+
+
+def manage_markup(listing_id):
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("O'chirish", callback_data=f"del_{listing_id}"),
+        types.InlineKeyboardButton("7 kunga uzaytirish", callback_data=f"ext_{listing_id}"),
+    )
+    return markup
+
+
+def owns_listing(listing_id, user_id):
+    conn = get_db()
+    try:
+        return conn.execute("SELECT 1 FROM listings WHERE id = ? AND telegram_user_id = ?", (listing_id, user_id)).fetchone() is not None
+    finally:
+        conn.close()
+
+
 @bot.message_handler(commands=['review'])
 def review_listing(message):
     if not is_admin_chat(message):
@@ -441,7 +493,7 @@ def handle_location(message):
         bot.reply_to(message, "Xatolik yuz berdi. Iltimos, qayta urinib ko'ring.")
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.location, content_types=["text"])
+@bot.message_handler(func=lambda message: step_of(message) == AddListingStates.location, content_types=["text"])
 def handle_location_text(message):
     bot.reply_to(message, "Iltimos, Telegram lokatsiya tugmasi orqali joylashuvni yuboring.")
 
@@ -469,7 +521,7 @@ def handle_housing_type(call):
     bot.send_message(call.message.chat.id, "Nechta xona? Masalan: 2")
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.room_count, is_digit=True)
+@bot.message_handler(func=lambda message: step_of(message) == AddListingStates.room_count, is_digit=True)
 def handle_room_count(message):
     room_count = int(message.text)
     if room_count < 1 or room_count > 10:
@@ -481,12 +533,12 @@ def handle_room_count(message):
     bot.send_message(message.chat.id, "Bir kishi uchun oylik narxni yozing (so'mda). Masalan: 900000")
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.room_count, content_types=["text"])
+@bot.message_handler(func=lambda message: step_of(message) == AddListingStates.room_count, content_types=["text"])
 def handle_room_count_invalid(message):
     bot.reply_to(message, "Xona sonini faqat raqam bilan yozing. Masalan: 2")
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.price, is_digit=True)
+@bot.message_handler(func=lambda message: step_of(message) == AddListingStates.price, is_digit=True)
 def handle_price(message):
     price = int(message.text)
     if price < 100_000 or price > 20_000_000:
@@ -505,7 +557,7 @@ def handle_price(message):
     bot.send_message(message.chat.id, "Nechta xonadosh kerak?", reply_markup=markup)
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.price, content_types=["text"])
+@bot.message_handler(func=lambda message: step_of(message) == AddListingStates.price, content_types=["text"])
 def handle_price_invalid(message):
     bot.reply_to(message, "Narxni faqat raqam bilan yozing. Masalan: 900000")
 
@@ -566,9 +618,12 @@ def handle_amenities(call):
             bot.answer_callback_query(call.id, f"Qo'shildi: {AMENITY_LABELS[value]}")
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.description, content_types=["text"])
+@bot.message_handler(func=lambda message: step_of(message) == AddListingStates.description, content_types=["text"])
 def handle_description(message):
     text = (message.text or "").strip()
+    if text.startswith("/") and text.lower() != "/skip":
+        bot.reply_to(message, "Qisqacha tavsif yozing yoki /skip yuboring. /cancel — bekor qilish.")
+        return
     with draft_data(message.from_user.id, message.chat.id) as data:
         data["description"] = None if text.lower() == "/skip" else text[:1000]
         data["flow_step"] = AddListingStates.phone_visibility
@@ -608,7 +663,7 @@ def handle_phone_visibility(call):
     )
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.phone, content_types=["contact"])
+@bot.message_handler(func=lambda message: step_of(message) == AddListingStates.phone, content_types=["contact"])
 def handle_phone_contact(message):
     contact = message.contact
     if contact.user_id and contact.user_id != message.from_user.id:
@@ -635,7 +690,7 @@ def handle_phone_contact(message):
     )
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.phone, content_types=["text"])
+@bot.message_handler(func=lambda message: step_of(message) == AddListingStates.phone, content_types=["text"])
 def handle_phone(message):
     try:
         phone = normalize_phone(message.text)
@@ -653,7 +708,7 @@ def handle_phone(message):
     )
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.photos, content_types=["photo"])
+@bot.message_handler(func=lambda message: step_of(message) == AddListingStates.photos, content_types=["photo"])
 def handle_photos(message):
     with draft_data(message.from_user.id, message.chat.id) as data:
         photos = data.setdefault("photos", [])
@@ -687,7 +742,7 @@ def missing_listing_fields(data):
     return sorted(set(missing))
 
 
-@bot.message_handler(content_types=["text"], func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == AddListingStates.photos and (message.text or "").strip().lower() == "/done")
+@bot.message_handler(content_types=["text"], func=lambda message: step_of(message) == AddListingStates.photos and (message.text or "").strip().lower() == "/done")
 def confirm_listing(message):
     missing = []
     with draft_data(message.from_user.id, message.chat.id) as data:
@@ -834,7 +889,7 @@ def handle_search_preferred_gender(call):
     bot.edit_message_text("Minimal narxni yozing yoki /skip yuboring:", call.message.chat.id, call.message.message_id)
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == SearchStates.price_min, content_types=["text"])
+@bot.message_handler(func=lambda message: step_of(message) == SearchStates.price_min, content_types=["text"])
 def handle_search_price_min(message):
     value, error = parse_optional_price(message.text)
     if error:
@@ -846,7 +901,7 @@ def handle_search_price_min(message):
     bot.send_message(message.chat.id, "Maksimal narxni yozing yoki /skip yuboring:")
 
 
-@bot.message_handler(func=lambda message: current_flow_step(message.from_user.id, message.chat.id) == SearchStates.price_max, content_types=["text"])
+@bot.message_handler(func=lambda message: step_of(message) == SearchStates.price_max, content_types=["text"])
 def handle_search_price_max(message):
     value, error = parse_optional_price(message.text)
     if error:
@@ -929,7 +984,7 @@ def run_search_and_reply(user_id, chat_id):
         save_search_preferences(user_id, filters)
         conn = get_db()
         try:
-            results = conn.execute('SELECT * FROM listings WHERE ' + query + ' ORDER BY created_at DESC,id DESC LIMIT 30', params).fetchall()
+            results = conn.execute('SELECT * FROM listings WHERE ' + query + f' ORDER BY created_at DESC,id DESC LIMIT {SEARCH_LIMIT}', params).fetchall()
         finally:
             conn.close()
     except ListingServiceError as exc:
@@ -952,15 +1007,13 @@ def run_search_and_reply(user_id, chat_id):
         clear_draft(user_id, chat_id)
         return
 
-    if len(results) > MAX_INLINE_RESULTS:
-        markup = types.InlineKeyboardMarkup()
-        markup.add(types.InlineKeyboardButton("🗺 Xaritada ko'rish", url=f"{SITE_URL}/xarita?listing_type=offer"))
-        bot.send_message(chat_id, f"{len(results)} ta e'lon topildi. Xaritada ko'rish qulayroq. Qidiruv saqlandi: yangi mos e'lon uchun xabar yuboramiz.", reply_markup=markup)
-        clear_draft(user_id, chat_id)
-        return
-
-    bot.send_message(chat_id, f"{len(results)} ta mos e'lon topildi. Qidiruv saqlandi: yangi mos e’lon uchun xabar yuboramiz.")
-    for row in results:
+    shown = results[:MAX_INLINE_RESULTS]
+    if len(results) > len(shown):
+        found = f"{len(results)}+" if len(results) >= SEARCH_LIMIT else str(len(results))
+        bot.send_message(chat_id, f"{found} ta mos e'lon topildi. Eng yangi {len(shown)} tasi quyida, qolganlari xaritada. Qidiruv saqlandi: yangi mos e’lon uchun xabar yuboramiz.")
+    else:
+        bot.send_message(chat_id, f"{len(results)} ta mos e'lon topildi. Qidiruv saqlandi: yangi mos e’lon uchun xabar yuboramiz.")
+    for row in shown:
         text = (
             f"💰 {format_price(row['price_per_person'])} so'm/kishi\n"
             f"📍 {row['district'] or '-'}, {row['university'] or '-'}\n"
@@ -977,53 +1030,35 @@ def run_search_and_reply(user_id, chat_id):
         markup.add(types.InlineKeyboardButton("🗺 Saytda ochish", url=f"{SITE_URL}/xarita?listing={row['id']}"))
         bot.send_message(chat_id, text, reply_markup=markup)
 
+    if len(results) > len(shown):
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("🗺 Hammasini xaritada ko'rish", url=f"{SITE_URL}/xarita?listing_type=offer"))
+        bot.send_message(chat_id, "Qolgan e'lonlarni xaritada ko'ring.", reply_markup=markup)
+
     clear_draft(user_id, chat_id)
 
 
-@bot.message_handler(commands=["my"])
-def my_listings(message):
-    try:
-        conn = get_db()
-        try:
-            cursor = conn.cursor()
-            expire_listings(cursor)
-            conn.commit()
-            listings = cursor.execute(
-                "SELECT * FROM listings WHERE telegram_user_id = ? AND status != 'removed' ORDER BY created_at DESC, id DESC",
-                (message.from_user.id,),
-            ).fetchall()
-        finally:
-            conn.close()
-
-        if not listings:
-            bot.reply_to(message, "Sizda e'lon yo'q. Yangi e'lon uchun /add yuboring.")
-            return
-
-        for listing in listings:
-            text = (
-                f"ID: {listing['id']}\n"
-                f"Narx: {format_price(listing['price_per_person'])} so'm\n"
-                f"Holat: {STATUS_LABELS.get(effective_status(listing), 'Tekshiruvda')}"
-            )
-            markup = types.InlineKeyboardMarkup(row_width=2)
-            markup.add(
-                types.InlineKeyboardButton("O'chirish", callback_data=f"del_{listing['id']}"),
-                types.InlineKeyboardButton("7 kunga uzaytirish", callback_data=f"ext_{listing['id']}"),
-            )
-            bot.send_message(message.chat.id, text, reply_markup=markup)
-    except Exception:
-        print(f"ERROR in my_listings: {traceback.format_exc()}")
-        bot.reply_to(message, "E'lonlarni olishda xatolik yuz berdi.")
-
-
-@bot.callback_query_handler(func=lambda call:call.data.startswith(('del_','ext_')))
+@bot.callback_query_handler(func=lambda call:call.data.startswith(('del_','ext_','delok_','delno_')))
 def handle_manage_listing(call):
     action,listing_id=call.data.split('_',1)
     if not listing_id.isdigit():
         bot.answer_callback_query(call.id,"Noto'g'ri tanlov");return
+    if action=='del':
+        # Removal cannot be undone (a removed listing cannot be extended), so ask first.
+        if not owns_listing(int(listing_id),call.from_user.id):
+            bot.answer_callback_query(call.id,'E‘lon topilmadi',show_alert=True);return
+        bot.answer_callback_query(call.id)
+        markup=types.InlineKeyboardMarkup(row_width=2)
+        markup.add(types.InlineKeyboardButton("✅ Ha, o'chirish",callback_data=f'delok_{listing_id}'),types.InlineKeyboardButton('❌ Yo‘q',callback_data=f'delno_{listing_id}'))
+        bot.edit_message_text(f"E'lon {listing_id} o'chirilsinmi? Uni qayta tiklab bo'lmaydi.",call.message.chat.id,call.message.message_id,reply_markup=markup)
+        return
+    if action=='delno':
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(f"E'lon {listing_id}: o'chirish bekor qilindi.",call.message.chat.id,call.message.message_id,reply_markup=manage_markup(listing_id))
+        return
     conn=get_db()
     try:
-        status=manage_listing(conn.cursor(),int(listing_id),call.from_user.id,'remove' if action=='del' else 'extend')
+        status=manage_listing(conn.cursor(),int(listing_id),call.from_user.id,'remove' if action=='delok' else 'extend')
         conn.commit();bot.answer_callback_query(call.id,'Yangilandi.')
         bot.edit_message_text('O‘chirildi.' if status=='removed' else 'E’lon yangilandi.',call.message.chat.id,call.message.message_id)
     except ListingServiceError as exc:
@@ -1040,15 +1075,33 @@ def current_flow_step(user_id, chat_id):
         return data.get("flow_step")
 
 
+_NO_STEP = object()
+
+
+def step_of(message):
+    """Flow step for handler filters, read once per update.
+
+    telebot evaluates every handler filter in turn; without the cache each incoming
+    message opened a dozen database connections (and Postgres advisory locks)."""
+    step = getattr(message, '_sigamiz_flow_step', _NO_STEP)
+    if step is _NO_STEP:
+        step = current_flow_step(message.from_user.id, message.chat.id)
+        try:
+            message._sigamiz_flow_step = step
+        except AttributeError:
+            pass
+    return step
+
+
 @bot.message_handler(content_types=["photo"])
 def route_photo_by_flow_step(message):
-    if current_flow_step(message.from_user.id, message.chat.id) == "photos":
+    if step_of(message) == "photos":
         handle_photos(message)
 
 
 @bot.message_handler(content_types=["document"])
 def route_document_by_flow_step(message):
-    if current_flow_step(message.from_user.id, message.chat.id) == "photos":
+    if step_of(message) == "photos":
         bot.reply_to(message, "Iltimos, rasmni fayl emas, Telegram photo sifatida yuboring yoki /done yozing.")
 
 

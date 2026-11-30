@@ -154,5 +154,67 @@ class BotTests(unittest.TestCase):
         self.assertTrue(answer.call_args.kwargs.get('show_alert'))
         self.assertEqual(self.execute('SELECT status FROM listings')[0][0], 'active')
 
+    # Regressions found in the 2026-11-30 review.
+    def test_my_command_is_dispatched_before_flow_input_handlers(self):
+        # telebot uses the first matching handler: /my typed while entering the price or
+        # description used to be swallowed as input (and saved as the description).
+        functions = [handler['function'] for handler in self.module.bot.message_handlers]
+        position = functions.index(self.module.my_listings)
+        for flow_handler in (self.module.handle_room_count_invalid, self.module.handle_price_invalid, self.module.handle_description, self.module.handle_phone, self.module.handle_search_price_min):
+            self.assertLess(position, functions.index(flow_handler))
+
+    def test_description_ignores_unknown_commands(self):
+        with draft_data(6000000001, 6000000001) as data: data.update(flow_step='description')
+        with patch.object(self.module.bot, 'reply_to') as reply, patch.object(self.module.bot, 'send_message'):
+            self.module.handle_description(self.message('/help'))
+            self.assertEqual(self.draft(), {'flow_step': 'description'})
+            self.assertIn('/skip', reply.call_args.args[1])
+            self.module.handle_description(self.message('/skip'))
+        self.assertEqual(self.draft()['flow_step'], 'phone_visibility')
+        self.assertIsNone(self.draft()['description'])
+
+    def test_removal_asks_for_confirmation(self):
+        listing = self.create()['listing_id']
+        def call(data, user_id=6000000001):
+            return Object(id='cb', data=data, from_user=Object(id=user_id), message=Object(chat=Object(id=user_id), message_id=3))
+        with patch.object(self.module.bot, 'answer_callback_query'), patch.object(self.module.bot, 'edit_message_text') as edit:
+            self.module.handle_manage_listing(call(f'del_{listing}'))
+            self.assertEqual(self.execute('SELECT status FROM listings')[0][0], 'active')
+            buttons = [button.callback_data for row in edit.call_args.kwargs['reply_markup'].keyboard for button in row]
+            self.assertEqual(buttons, [f'delok_{listing}', f'delno_{listing}'])
+            self.module.handle_manage_listing(call(f'delno_{listing}'))
+            self.assertEqual(self.execute('SELECT status FROM listings')[0][0], 'active')
+            self.module.handle_manage_listing(call(f'delok_{listing}'))
+        self.assertEqual(self.execute('SELECT status FROM listings')[0][0], 'removed')
+
+    def test_stranger_cannot_confirm_removal(self):
+        listing = self.create()['listing_id']
+        stranger = Object(id='cb', data=f'delok_{listing}', from_user=Object(id=6000000009), message=Object(chat=Object(id=6000000009), message_id=3))
+        with patch.object(self.module.bot, 'answer_callback_query') as answer:
+            self.module.handle_manage_listing(stranger)
+        self.assertTrue(answer.call_args.kwargs.get('show_alert'))
+        self.assertEqual(self.execute('SELECT status FROM listings')[0][0], 'active')
+
+    def test_many_results_show_first_listings_and_map_link(self):
+        for index in range(10):
+            owner = 6000000100 + index; self.user(owner)
+            self.create(owner)
+        seeker = 6000000002; self.user(seeker)
+        with draft_data(seeker, seeker) as data:
+            data.update(s_gender='female', s_preferred_gender='any', s_amenities=[])
+        with patch.object(self.module.bot, 'send_message') as send:
+            self.module.run_search_and_reply(seeker, seeker)
+        cards = [c for c in send.call_args_list if 'so\'m/kishi' in c.args[1]]
+        self.assertEqual(len(cards), self.module.MAX_INLINE_RESULTS)
+        self.assertIn('10 ta', send.call_args_list[0].args[1])
+        self.assertIn('/xarita', send.call_args.kwargs['reply_markup'].keyboard[0][0].url)
+
+    def test_flow_step_is_read_once_per_message(self):
+        message = self.message('900000')
+        with patch.object(self.module, 'current_flow_step', return_value='price') as read:
+            self.assertEqual(self.module.step_of(message), 'price')
+            self.assertEqual(self.module.step_of(message), 'price')
+        self.assertEqual(read.call_count, 1)
+
 
 if __name__ == '__main__': unittest.main()
