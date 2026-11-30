@@ -1,7 +1,8 @@
 /* Rendering, navigation and dialog behavior shared by all site pages. */
 window.SigamizUI=(()=>{
  const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
- const formatPrice=value=>new Intl.NumberFormat('uz-UZ').format(Number(value||0))+" so'm";
+ // Browsers without uz-UZ data fall back to "1,600,000"; the bot and notifications use spaces.
+ const formatPrice=value=>String(Math.round(Number(value||0))).replace(/\B(?=(\d{3})+(?!\d))/g,' ')+" so'm";
  const photoFor=item=>item.photos?.[0]||'';
  const titleFor=item=>[item.district,item.university].filter(Boolean).join(', ')||'Toshkent';
  const phone=value=>String(value||'').replace(/[^0-9+]/g,'');

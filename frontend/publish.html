@@ -16,7 +16,7 @@
 .layout{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;align-items:start}.panel{background:#fff;border:1px solid var(--outline);border-radius:8px;box-shadow:var(--shadow)}.panel h2{font-size:18px;margin:0 0 14px}.form{padding:20px}.form.locked{opacity:.58;pointer-events:none}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.field{display:grid;gap:7px}.field.full{grid-column:1/-1}.hidden-field{display:none}.hint{font-size:12px;color:var(--muted);line-height:1.45}.location-actions{display:flex;gap:8px;flex-wrap:wrap}.location-actions button{border:1px solid var(--outline);border-radius:var(--pill);background:#fff;color:var(--primary);padding:9px 12px;font-weight:900}.location-status{font-size:12px;color:var(--muted)}label{font-size:13px;font-weight:900;color:var(--muted)}input,select,textarea{width:100%;border:1px solid var(--outline);border-radius:8px;background:#fff;padding:11px 12px;color:var(--text)}textarea{min-height:108px;resize:vertical}.checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.check{display:flex;align-items:center;gap:8px;border:1px solid var(--outline);border-radius:8px;padding:10px;font-weight:800;color:var(--muted)}.check input{width:auto}.actions{display:flex;align-items:center;gap:12px;margin-top:18px}.primary{border:0;border-radius:var(--pill);background:var(--primary);color:#fff;padding:12px 18px;font-weight:900}.primary:disabled{opacity:.55;cursor:not-allowed}.ghost{border:1px solid var(--outline);border-radius:var(--pill);background:#fff;color:var(--primary);padding:11px 16px;font-weight:900}
 .notice{display:none;margin-bottom:16px;border:1px solid var(--outline);border-radius:8px;background:#fff;padding:14px;color:var(--muted)}.notice.error{border-color:#F1B8B8;color:var(--danger);background:#FFF7F7}.notice.warn{border-color:#E9D58E;color:var(--warn);background:#FFFBEA}.notice.ok{border-color:#A8DCB7;color:var(--primary);background:#F4FFF6}
 .side{padding:18px}.profile{display:grid;gap:8px}.status{display:inline-flex;width:max-content;border-radius:var(--pill);background:var(--primary-soft);color:var(--primary);padding:6px 10px;font-size:12px;font-weight:900}.my-list{display:grid;gap:10px;margin-top:16px}.mini{border:1px solid var(--outline);border-radius:8px;padding:12px}.mini b{display:block;margin-bottom:4px}.mini span{font-size:12px;color:var(--muted)}.badge{display:inline-flex;border-radius:var(--pill);padding:4px 8px;font-size:11px;font-weight:900;background:var(--container);color:var(--muted);margin-top:8px}.badge.hidden_pending_review{background:#FFF1C2;color:#735500}.badge.active{background:var(--primary-soft);color:var(--primary)}.photo-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:8px}.thumb{height:72px;border-radius:8px;background:var(--container);overflow:hidden;display:grid;place-items:center;color:var(--muted);font-size:12px}.thumb img{width:100%;height:100%;object-fit:cover}
-@media(max-width:860px){.nav{display:none}.layout{grid-template-columns:1fr}.grid,.checks{grid-template-columns:1fr}.head{display:block}.head h1{font-size:32px}}
+@media(max-width:860px){.nav{display:none}.layout{grid-template-columns:1fr}.grid,.checks{grid-template-columns:1fr}.head{display:block}.head h1{font-size:32px}.head .ghost{display:inline-block;margin-top:14px}}
 </style>
 <link rel="stylesheet" href="/static/shared.css">
 <script src="/static/shared.js"></script>
@@ -71,24 +71,29 @@ let photoError = null;
 let selectedPhotos = [];
 let amenityColumns = [];
 let selectedPhotoLoad = Promise.resolve();
+let hasLiveListing = false;
+const LIVE_LISTING_NOTICE = "Sizda faol e'lon bor: bitta akkaunt bitta kvartira joylaydi. Yangi e'lon uchun avval \"Mening e'lonlarim\" bo'limida eskisini o'chiring.";
 function showNotice(text,type=""){const el=document.getElementById("notice");el.className=`notice ${type}`;el.style.display="block";el.textContent=text;el.setAttribute("role",type==="error"?"alert":"status");if(type==="error")el.focus();}
 function hideNotice(){document.getElementById("notice").style.display="none";}
 
 
 function setPublishEnabled(){
- const ready = Boolean(currentUser && currentUser.bot_started_at);
+ // With a live listing the API answers 409, so do not let the user fill the whole form first.
+ const ready = Boolean(currentUser && currentUser.bot_started_at && !hasLiveListing);
  document.getElementById("listingForm").classList.toggle("locked", !ready);
  document.getElementById("listingForm").inert = !ready;
  document.getElementById("submitBtn").disabled = !ready || submitting;
- document.getElementById("authPanel").classList.toggle("auth-ok", ready);
- document.getElementById("authPanel").querySelector("h2").textContent = ready ? "Telegram tasdiqlandi" : "Telegram orqali tasdiqlang";
+ const verified = Boolean(currentUser && currentUser.bot_started_at);
+ document.getElementById("authPanel").classList.toggle("auth-ok", verified);
+ document.getElementById("authPanel").querySelector("h2").textContent = verified ? "Telegram tasdiqlandi" : "Telegram orqali tasdiqlang";
 }
 
 async function startBotLogin(){ await SigamizAuth.start(); }
 async function mountTelegramLogin(){
  await SigamizAuth.mount(document.getElementById("telegramLogin"),async()=>{await loadMe();await loadMyListings();});
  const login=document.getElementById("loginBtn");
- if(login)login.onclick=startBotLogin;
+ // Once signed in the button shows the username; clicking it must not start a new login.
+ if(login)login.onclick=()=>currentUser?document.getElementById("profile").scrollIntoView({behavior:"smooth",block:"center"}):startBotLogin();
  const config=await SigamizUI.config().catch(()=>({}));if(config.bot_username)document.getElementById('botLink').href='https://t.me/'+config.bot_username+'?start=start';
 }
 async function loadMe(){
@@ -135,10 +140,15 @@ function readFiles(files){
 }
 async function loadMyListings(){
  const list=document.getElementById('myListings');
- if(!currentUser){list.replaceChildren();return;}
+ if(!currentUser){list.replaceChildren();hasLiveListing=false;setPublishEnabled();return;}
  try{
   const response=await fetch('/api/my-listings');if(!response.ok)throw Error('load');
   const items=await response.json(),statuses=(await SigamizUI.config()).catalogs.statuses;
+  const hadLiveListing=hasLiveListing;
+  hasLiveListing=items.some(item=>item.status==='active'||item.status==='hidden_pending_review');
+  setPublishEnabled();
+  if(hasLiveListing&&currentUser.bot_started_at)showNotice(LIVE_LISTING_NOTICE,"warn");
+  else if(hadLiveListing)hideNotice();
   list.innerHTML=items.length?items.map(item=>`<article class="mini"><b>${SigamizUI.escapeHtml(item.district||'-')}, ${SigamizUI.escapeHtml(item.university||'-')}</b><span>${formatPrice(item.price)} / kishi / oy · ${item.room_count||'-'} xona</span><br><span class="badge ${SigamizUI.escapeHtml(item.status)}">${statuses[item.status]||'Tekshiruvda'}</span><p>${SigamizUI.expiresLabel(item.expires_at)}</p><button type="button" class="ghost" onclick="manageMine(${item.id},'extend',this)">7 kunga uzaytirish</button> <button type="button" class="ghost" onclick="manageMine(${item.id},'remove',this)">O‘chirish</button></article>`).join(''):'Hali e‘lon yo‘q.';
  }catch{list.innerHTML='<p>E‘lonlar yuklanmadi.</p><button type="button" class="ghost" onclick="loadMyListings()">Qayta urinish</button>';}
 }
@@ -205,11 +215,12 @@ document.getElementById("listingForm").addEventListener("submit",async event=>{
   if(res.status===403){showNotice(data.detail||"E‘lon joylashtirishga ruxsat yo‘q.","warn");return;}
   if(res.status===409){showNotice(data.detail||"Sizda allaqachon faol e'lon bor. Bitta akkaunt bitta kvartira joylay oladi.","warn");return;}
   if(!res.ok) throw new Error(data.detail||"publish");
-  showNotice(data.status==="hidden_pending_review"?"E'lon saqlandi va foto o'xshashligi sabab admin tekshiruviga yuborildi.":"E'lon joylashtirildi.","ok");
   if(window.SigamizDraft)await SigamizDraft.clear();
   event.target.reset();selectedPhotos=[];document.getElementById("preview").innerHTML="";
   document.getElementById("lat").value="";document.getElementById("lng").value="";document.getElementById("locationStatus").textContent="Manzil yozing yoki lokatsiyani avtomatik aniqlang.";
   await loadMyListings();
+  // After loadMyListings, which would otherwise replace this with the "live listing" warning.
+  showNotice(data.status==="hidden_pending_review"?"E'lon saqlandi va foto o'xshashligi sabab admin tekshiruviga yuborildi.":"E'lon joylashtirildi.","ok");
  }catch(e){showNotice(String(e.message||e),"error");}
  finally{submitting=false;setPublishEnabled();document.getElementById("submitBtn").textContent="Joylashtirish";}
 });
