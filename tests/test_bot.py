@@ -209,6 +209,18 @@ class BotTests(unittest.TestCase):
         self.assertIn('10 ta', send.call_args_list[0].args[1])
         self.assertIn('/xarita', send.call_args.kwargs['reply_markup'].keyboard[0][0].url)
 
+    def test_bot_price_range_matches_site(self):
+        # The bot used to allow 100 000 - 20 000 000 while the site and API allow 1 - 100 000 000.
+        from backend.catalogs import PRICE_MAX
+        for price, accepted in ((50_000, True), (30_000_000, True), (PRICE_MAX, True), (0, False), (PRICE_MAX + 1, False)):
+            with self.subTest(price=price):
+                with draft_data(6000000001, 6000000001) as data: data.clear(); data.update(flow_step='price')
+                with patch.object(self.module.bot, 'reply_to'), patch.object(self.module.bot, 'send_message'):
+                    self.module.handle_price(self.message(str(price)))
+                self.assertEqual(self.draft().get('price'), price if accepted else None)
+        self.assertEqual(self.module.parse_optional_price(str(PRICE_MAX)), (PRICE_MAX, None))
+        self.assertIsNotNone(self.module.parse_optional_price(str(PRICE_MAX + 1))[1])
+
     def test_flow_step_is_read_once_per_message(self):
         message = self.message('900000')
         with patch.object(self.module, 'current_flow_step', return_value='price') as read:

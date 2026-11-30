@@ -28,7 +28,7 @@ from backend.lifecycle import manage_listing, review_listing as moderate_listing
 from backend.notifications import start_worker
 from backend.storage import UPLOAD_DIR as SHARED_UPLOAD_DIR, delete_photo, validate_storage
 from backend.drafts import draft_data, clear_draft
-from backend.catalogs import DISTRICTS, DISTRICT_CENTERS, DISTRICT_ALIASES, UNIVERSITIES, HOUSING_TYPES, AMENITIES, STATUS_LABELS
+from backend.catalogs import DISTRICTS, DISTRICT_CENTERS, DISTRICT_ALIASES, UNIVERSITIES, HOUSING_TYPES, AMENITIES, STATUS_LABELS, PRICE_MIN, PRICE_MAX
 UPLOAD_DIR = SHARED_UPLOAD_DIR
 
 bot = telebot.TeleBot(TOKEN or "0:disabled", use_class_middlewares=True)
@@ -118,8 +118,8 @@ def parse_optional_price(text):
     if not text.isdigit():
         return None, "Narxni raqam bilan yozing yoki /skip yuboring."
     value = int(text)
-    if value < 0 or value > 50_000_000:
-        return None, "Narx 0 dan 50 000 000 so'mgacha bo'lishi kerak."
+    if value > PRICE_MAX:
+        return None, f"Narx 0 dan {format_price(PRICE_MAX)} so'mgacha bo'lishi kerak."
     return value, None
 
 
@@ -541,8 +541,9 @@ def handle_room_count_invalid(message):
 @bot.message_handler(func=lambda message: step_of(message) == AddListingStates.price, is_digit=True)
 def handle_price(message):
     price = int(message.text)
-    if price < 100_000 or price > 20_000_000:
-        bot.reply_to(message, "Narx 100 000 dan 20 000 000 so'mgacha bo'lishi kerak.")
+    # Same range as the site and the API (backend.catalogs).
+    if price < PRICE_MIN or price > PRICE_MAX:
+        bot.reply_to(message, f"Narx {format_price(PRICE_MIN)} dan {format_price(PRICE_MAX)} so'mgacha bo'lishi kerak.")
         return
     with draft_data(message.from_user.id, message.chat.id) as data:
         data["price"] = price

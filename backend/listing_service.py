@@ -7,7 +7,7 @@ import re
 import hashlib
 
 from PIL import Image, ImageOps, ImageStat
-from backend.catalogs import DISTRICTS, UNIVERSITIES, HOUSING_TYPES
+from backend.catalogs import DISTRICTS, UNIVERSITIES, HOUSING_TYPES, PRICE_MIN, PRICE_MAX
 from backend.storage import store_photo, delete_photo
 
 
@@ -182,7 +182,7 @@ def validate_offer_payload(payload):
         "preferred_gender": preferred_gender,
         "lat": parse_float_field(payload, "lat", minimum=40.0, maximum=42.5),
         "lng": parse_float_field(payload, "lng", minimum=68.0, maximum=71.5),
-        "price": parse_int_field(payload, "price", minimum=1, maximum=100_000_000),
+        "price": parse_int_field(payload, "price", minimum=PRICE_MIN, maximum=PRICE_MAX),
         "people_needed": parse_int_field(payload, "people_needed", minimum=1, maximum=10),
         "room_count": parse_int_field(payload, "room_count", minimum=1, maximum=20),
         "has_wifi": bool_from_payload(payload, "has_wifi"),

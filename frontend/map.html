@@ -294,7 +294,7 @@ let sortMode = "default"; // "default" | "price_asc" | "price_desc"
 let priceMin = null, priceMax = null, priceReloadTimer;
 let currentUser = null, toastTimer, mapFitted = false;
 const activeFilters = new Set();
-const MAX_PRICE = 100000000; // same upper bound as backend.search
+const MAX_PRICE = 100000000; // backend.catalogs.PRICE_MAX
 // Apostrophe and hyphen variants (O‘zMU / O'zMU, Mirzo-Ulug'bek / mirzo ulugbek) must match.
 const normalizeText = value => String(value || "").toLowerCase().replace(/[ʻʼ’‘`'´]/g, "").replace(/[-\s]+/g, " ").trim();
 const priceRangeInvalid = () => Boolean(priceMin && priceMax && priceMin > priceMax);
