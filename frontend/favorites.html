@@ -79,8 +79,10 @@ function distanceLabel(item){
  }
  return item.university || "-";
 }
+let signedIn = false;
 async function loadMe(){
  const data = await fetch("/api/me").then(r=>r.json()).catch(()=>({user:null}));
+ signedIn = Boolean(data.user);
  document.getElementById("loginBtn").textContent = data.user ? (data.user.telegram_username ? `@${data.user.telegram_username}` : "Telegram") : "Telegram orqali kirish";
  return data.user;
 }
@@ -89,8 +91,8 @@ async function startBotLogin(){ await SigamizAuth.start(); }
 async function mountTelegramLogin(){
  await SigamizAuth.mount(document.getElementById("telegramLogin"),async()=>{await loadMe();await loadFavorites();});
  const login=document.getElementById("loginBtn");
- if(login)login.onclick=startBotLogin;
-
+ // Signed-in users see their username here; clicking it must not start a new login.
+ if(login)login.onclick=()=>signedIn?document.getElementById("telegramLogin")?.scrollIntoView({behavior:"smooth",block:"center"}):startBotLogin();
 }
 async function loadFavorites(){
  const notice=document.getElementById('notice');

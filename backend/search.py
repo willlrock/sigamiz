@@ -1,7 +1,7 @@
 """The same search contract powers API queries, the bot and notifications."""
 import json
-from backend.catalogs import AMENITIES, DISTRICTS, HOUSING_TYPES, UNIVERSITIES
-from backend.listing_service import ListingServiceError, parse_int_field, bool_from_payload
+from backend.catalogs import AMENITIES, DISTRICTS, HOUSING_TYPES, UNIVERSITIES, PRICE_MAX
+from backend.listing_service import ListingServiceError, parse_int_field, bool_from_payload, field_label
 
 AMENITY_COLUMNS = tuple(column for _, _, column in AMENITIES)
 
@@ -18,13 +18,13 @@ def normalize_filters(payload):
         raise ListingServiceError("Tuman noto'g'ri tanlangan")
     result = {"districts": districts}
     for key in ("price_min", "price_max", "room_count"):
-        result[key] = parse_int_field(payload, key, minimum=0 if key.startswith("price") else 1, maximum=100_000_000 if key.startswith("price") else 20, required=False)
+        result[key] = parse_int_field(payload, key, minimum=0 if key.startswith("price") else 1, maximum=PRICE_MAX if key.startswith("price") else 20, required=False)
     if result["price_min"] is not None and result["price_max"] is not None and result["price_min"] > result["price_max"]:
         raise ListingServiceError("Minimal narx maksimal narxdan katta")
     for key, choices in (("housing_type", HOUSING_TYPES), ("university", UNIVERSITIES), ("seeker_gender", ("male", "female", "any")), ("preferred_gender", ("male", "female", "any"))):
         value = payload.get(key) or None
         if value is not None and value not in choices:
-            raise ListingServiceError(f"{key}: noto'g'ri qiymat")
+            raise ListingServiceError(f"{field_label(key)}: noto'g'ri qiymat")
         result[key] = value
     for column in AMENITY_COLUMNS:
         result[column] = bool_from_payload(payload, column)

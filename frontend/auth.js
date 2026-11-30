@@ -9,7 +9,7 @@ window.SigamizAuth=(()=>{
    const response=await fetch('/api/auth/telegram/start',{method:'POST'});
    if(!response.ok)throw Error('Kirishni boshlashning iloji bo‘lmadi');
    const session=await response.json();
-   targets.forEach(target=>{let notice=target.querySelector('.login-code');if(!notice){notice=document.createElement('div');notice.className='login-code';target.append(notice);}notice.replaceChildren(document.createTextNode('Botda kirishni tasdiqlash uchun shu kodni yuboring:'));const code=document.createElement('strong');code.textContent=session.code;notice.append(code);const link=document.createElement('a');link.href=session.bot_url;link.target='_blank';link.rel='noopener';link.textContent='Telegram botini ochish â†’';notice.append(link);});
+   targets.forEach(target=>{let notice=target.querySelector('.login-code');if(!notice){notice=document.createElement('div');notice.className='login-code';target.append(notice);}notice.replaceChildren(document.createTextNode('Botda kirishni tasdiqlash uchun shu kodni yuboring:'));const code=document.createElement('strong');code.textContent=session.code;notice.append(code);const link=document.createElement('a');link.href=session.bot_url;link.target='_blank';link.rel='noopener';link.textContent='Telegram botini ochish →';notice.append(link);});
    if(popup){popup.opener=null;popup.location.href=session.bot_url;}
    const deadline=Date.now()+600000;
    async function poll(){

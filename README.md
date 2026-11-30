@@ -6,7 +6,7 @@ Sigamiz combines a Telegram bot for listing creation with a FastAPI backend and 
 
 Feature documentation lives in [FEATURES.md](FEATURES.md).
 
-**Worktree status:** API and website fixes are applied. The matching bot update is prepared in `audit/proposals/bot_main.py` and awaits approval after automatic review rejected the combined rewrite. Do not deploy the new API with the existing bot. `scripts/check_bot_contract.py` blocks this incomplete pair.
+**Status:** the API, the website and the bot use the same shared rules from `backend.*`. `scripts/check_bot_contract.py` blocks a release if `bot/main.py` stops importing them. Deploy the API and the bot together: the API's login flow needs the code-confirming bot.
 
 ## Project Structure
 
@@ -48,7 +48,7 @@ python -m backend.init_db
 python -m backend.main
 ```
 
-After applying and verifying the bot proposal, run it in another terminal:
+Run the bot in another terminal:
 
 ```bash
 python -m bot.main
@@ -97,7 +97,7 @@ After three reports, an active listing is moved to `hidden_pending_review` and t
 
 ## Notes
 
-- Database migrations are versioned, transactional and serialized. Importing the API performs no database initialization or background startup; the prepared bot follows the same rule.
+- Database migrations are versioned, transactional and serialized. Importing the API performs no database initialization or background startup; the bot follows the same rule (migrations and the outbox worker start in `bot.main.run()`).
 - Runtime files such as `.env`, `backend/database.db`, `uploads/`, and agent workspace files are ignored by git.
 
 ## Shared storage and migration
@@ -143,6 +143,6 @@ node scripts/check_frontend.js
 python scripts/check_bot_contract.py
 ```
 
-Tests use disposable SQLite databases, synthetic users and mocked Telegram/S3. Browser checks use a separate disposable preview. Live PostgreSQL, S3 credentials and production deployment have not been exercised locally. The bot contract check currently fails intentionally until the approved proposal is applied. CI and deployment check rules, syntax and the bot contract before migration/restarts; deployment checks `/api/config` afterward. No production workflow or service was run during this repair.
+Tests use disposable SQLite databases, synthetic users and mocked Telegram/S3. Browser checks use a separate disposable preview. Live PostgreSQL, S3 credentials and production deployment have not been exercised locally. Bot handlers are tested offline in `tests/test_bot.py` with mocked Telegram calls. CI and deployment check rules, syntax and the bot contract before migration/restarts; deployment checks `/api/config` afterward. No production workflow or service was run during this repair.
 
 Shared rules live in `backend/catalogs.py`, `search.py`, `listing_service.py`, `lifecycle.py`, `security.py`, `storage.py`, `notifications.py`, `drafts.py` and `migrations.py`. Website helpers live in `shared.js`, `auth.js`, `draft.js` and `shared.css`. Old prototypes are outside the served directory in `archive/frontend/`. Verification evidence: `audit/2026-10-02/fixes.md`.

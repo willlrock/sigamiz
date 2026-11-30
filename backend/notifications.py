@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 from backend.db import get_db
 from backend.search import search_clause
+from backend.listing_service import ListingServiceError
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +27,12 @@ def enqueue_publication(cursor, listing_id):
     if not listing:
         return
     for prefs in cursor.execute("SELECT * FROM search_preferences WHERE telegram_user_id != ?", (listing["telegram_user_id"],)).fetchall():
-        clause, params = search_clause(dict(prefs))
+        try:
+            clause, params = search_clause(dict(prefs))
+        except ListingServiceError:
+            # A stale saved search (e.g. a renamed district) must not block publication for everyone.
+            log.warning("Skipping invalid search preferences of user %s", prefs["telegram_user_id"])
+            continue
         if not cursor.execute("SELECT id FROM listings WHERE id = ? AND " + clause, [listing_id, *params]).fetchone():
             continue
         text = f"Qidiruvingizga mos yangi e'lon: {listing['district']}\n{listing['price_per_person']:,} so'm / kishi / oy".replace(",", " ")

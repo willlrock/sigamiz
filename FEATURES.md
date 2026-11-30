@@ -2,7 +2,7 @@
 
 Update this file when authentication, publication, moderation, notifications or deployment settings change.
 
-**Implementation status:** API and website changes below are applied. Telegram changes are prepared and tested offline in `audit/proposals/bot_main.py`, but are not applied to `bot/main.py`. The release contract check prevents deployment of this incomplete pair.
+**Implementation status:** API, website and Telegram bot (`bot/main.py`) all use the shared `backend.*` rules below. `scripts/check_bot_contract.py` keeps the bot on these modules. A pending web-login code in the bot is released automatically once it expires or runs out of attempts; `/cancel` cancels only the login and keeps the listing draft. Phone numbers follow one rule (`backend.listing_service.normalize_phone`) on the site and in the bot.
 
 ## Authentication
 
